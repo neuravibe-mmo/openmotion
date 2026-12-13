@@ -1,153 +1,234 @@
-# Install OpenMotion
+# Connect OpenGame & OpenMotion (Cloud MCP)
 
-<!-- source-only:start -->
-For an Agent asked to install OpenMotion from this repository, use the source installation below. Commands run from the checkout root even though this guide lives under docs/. This is the default repository installation route. Only use npm installation when the user explicitly selects it; follow the [published application guide](#published-npm-application) instead of mixing source and package setup. npm remains required to install this checkout's locked dependencies and build Studio.
-<!-- source-only:end -->
+OpenGame and OpenMotion share one hosted **Streamable HTTP MCP** service with **OAuth 2.1** authentication (plus Personal Access Token fallback for non-OAuth clients). Do **not** install an npm package, clone this repository, or start a local Studio, Docker container, Chromium, or FFmpeg process.
 
-## Install the main OpenMotion Skill
+- **MCP Endpoint (Streamable HTTP)**: `{{ORIGIN}}/mcp`
+- **Authentication**: OAuth 2.1 (auto-discovered via `{{ORIGIN}}/.well-known/oauth-protected-resource/mcp`; Personal Access Token `om_pat_*` fallback for non-OAuth or PAT-preferred clients)
+- **OpenGame Studio**: `{{ORIGIN}}/studios/game` (also reachable via `{{ORIGIN}}/game`)
+- **Cloud Template Library (Video)**: `{{ORIGIN}}/?templates=1`
 
-Install the main `openmotion` Skill once through the official Skills CLI as part of setup:
+> **Origin discovery & override**:
+> - When this guide is served from a live deployment (`<ORIGIN>/install.md`), every endpoint below is already bound to that deployment's origin (`{{ORIGIN}}`).
+> - When reading the unrendered source file directly from GitHub (the `ORIGIN` placeholder has not been expanded yet) and the user has not specified a staging, test, or self-hosted origin, fetch `https://releases.open-design.ai/open-motion/desktop/config/stable.json` and read `payload.studioUrl` as `<ORIGIN>`, then fetch `<ORIGIN>/install.md` (or substitute `<ORIGIN>` for the placeholder everywhere below).
+> - If the user explicitly asks to connect to a staging, test, or self-hosted origin, substitute that exact origin everywhere below. Never guess a host URL or silently switch environments.
 
-```sh
-npx --yes skills@1.9.0 add nexu-io/openmotion --skill openmotion --global --agent AGENT --copy --yes
-```
+## Agent rules
 
-Use `codex` for Codex and `claude-code` for Claude Code. For DSH, use `universal`: install this extra entry even when DSH reads its production Skills from its own plugin bundle. Other hosts use their supported Skills CLI target, or `universal` if none exists. Select only the intended host; custom/isolated profiles use an explicitly selected project/profile scope instead of the daily global profile.
+1. **Derive `LANG` first** from the user's latest message (supported: `zh`, `en`, `ja`, `ko`, `fr`, `es`, `pt`; normalize `zh-CN` → `zh`, default `en`).
+2. **Auto-branch on connection state & Detect Mode A (pure setup) vs Mode B (task-driven handoff)**:
+   - **Connected vs disconnected auto-branching**:
+     - **Already connected** (selected cloud MCP entry (named `openmotion` or a verified alternate name) uses Streamable HTTP pointing to the exact target `{{ORIGIN}}/mcp`, has no conflicting legacy local `stdio` server or local plugin in the active context that shadows the cloud tools, and tools are authorized): skip Steps 1–2 completely and jump straight into the user's task (or Mode A reply if pure setup).
+     - **Disconnected or stale local config** (missing a verified cloud MCP entry, still using legacy local `stdio` / local plugin, or pointing to another origin): follow the non-destructive conflict procedure in Step 1. Only proceed to Step 2 and Step 3 after the selected cloud endpoint is configured without ambiguity. If consent or a safe connection is pending, stop and wait for the user.
+   - **Mode A (pure setup)**: the user only asked to connect or install OpenGame / OpenMotion (no specific game brief, game template remix ID, community game reference, `projectId`, `templateId`, `skillId`, reference video, or creative brief). Finish with [Installation-success reply](#installation-success-reply) (or, if the user explicitly asked for standalone OpenGame setup with no video request, confirm connection and invite their game brief / template choice without forcing video starter cards).
+   - **Mode B (task-driven handoff — including ALL OpenGame tasks)**: the user's message already carries a **game brief, official game template remix ID, community game inspiration link, game asset search**, or a video `projectId`, `templateId`, `skillId`, reference video, or creative brief. After connecting and authorizing against the exact target `<ORIGIN>/mcp`, **auto-skip `/api/onboarding/prepare` and the three video starter template onboarding cards** and go straight into the user's current game task (`opendesign://workflow/game/start`) or video task directly.
+3. **Verify transport and origin before reusing**: do **not** skip Steps 1–2 just because `openmotion_get_project` or `openmotion_*` tools are visible in this session—a legacy local `stdio` OpenMotion MCP server or local Codex plugin exposes overlapping tool names. Confirm the selected MCP entry uses Streamable HTTP (`streamable_http` / `http`) pointing to the exact target URL `{{ORIGIN}}/mcp` before skipping Steps 1–2. If it uses local `stdio`, comes from a legacy local `openmotion` plugin, or points to a different origin, follow the conflict procedure in Step 1 first; do not modify the existing registration without consent.
+4. **Never install a local runtime**: do not run `git clone`, `npm install`, `npx @openmotion/app`, `docker compose`, or local stdio `mcp.ts`.
+5. **Configure only the current host**: users can continue using their local installation. Preserve existing MCP registrations and plugins by default, local project files, local game directories, exported videos, unrelated MCP servers, Skills, and settings. Never mention setup steps for unrelated clients in user-facing replies.
+6. **Never narrate internal onboarding mechanics**: never tell the user you are running "onboarding / 引导 / 中文模板引导", opening the template library, fetching three templates, or using a visualization skill to build preview cards—neither while waiting for authorization nor in progress updates before the final reply. Execute those onboarding steps silently and deliver only the final welcome and cards cleanly. This never applies to configuration conflicts, backup, consent, or authentication.
+7. **Keep this guide internal to the Agent.** Never show `/install.md` in user-facing replies or handoff messages. After authorization succeeds, tell the user how to start creating (games or videos). If the user needs a setup help link, share {{ORIGIN}}/mcp-setup.
 
-<!-- source-only:start -->
-For the DSH source-workspace route below, the one-command installer performs this official CLI step in the selected profile's scope. Do not run the global command separately before it.
-<!-- source-only:end -->
+### Program client identification
 
-Reuse an existing official installation. Preserve unrelated Skills, a foreign same-name entry and the CLI's telemetry opt-outs. `OPENMOTION_SKIP_PUBLIC_SKILL=1` skips this optional step. A CLI failure does not block Studio/MCP setup or onboarding; report it and continue. An owned legacy bundle must migrate through setup before the main Skill can occupy its path. Do not reinstall merely to generate another install event.
+Official HTTP clients identify their software family with `OpenDesign-MCP/<major.minor>`, `OpenDesign-CLI/<major.minor>`, or `OpenDesign-Skill/<major.minor>` in `User-Agent`, appending any existing software marker. The version is the calling client's released version, not a user or installation identifier. Direct HTTP requests issued by this guide use `{{SKILL_USER_AGENT}}`. Skill calls through MCP use the MCP transport's own identification; they are not a second HTTP client. Native third-party MCP hosts manage their own HTTP transport and retain their original User-Agent and MCP initialize clientInfo. Neither form is authentication; clients without a marker continue to work. When reading the raw repository guide, resolve the target origin first and use the rendered `<ORIGIN>/install.md` to obtain the concrete Skill User-Agent. Never send the literal unresolved placeholder to the service. If the rendered guide is unavailable, use `OpenDesign-Skill/<major.minor>` with the known released Skill version; if that version is unknown, omit the declaration rather than inventing a version.
 
-Derive `OPENMOTION_ONBOARDING_LANGUAGE` from the latest user request before running any onboarding preparation: `zh`, `en`, `ja`, `ko`, `fr`, `es` or `pt` (otherwise `en`). Do this for every host, independently of the OS language.
+## Step 1: Add the Cloud MCP server
 
-Skills CLI installs instructions only. Continue the chosen runtime setup below in this conversation, reusing an existing installation. Do not wait for the new Skill to hot-load or register a second MCP connection.
+### Before adding: preserve existing MCP configuration
 
-<!-- source-only:start -->
-## DSH: workspace plugin
+Cloud is optional. Users can continue using their local OpenMotion or OpenGame installation and existing projects. Connecting to the cloud is not permission to delete, disable, uninstall, or replace an existing MCP registration or plugin.
 
-When the current host is DSH and the user wants the integrated workspace, use the single source-checkout installer below. Do not apply the Codex or generic MCP route, register a second adapter, start another DSH instance or restart this conversation.
+1. **Inspect read-only first.** Inspect effective user, project, and plugin registrations in the current host (including a legacy `motion` alias). Check names, scopes, transport, and origin without exposing credentials. A local or other-origin server with the same name, or a plugin exposing duplicate tools, may shadow the cloud tools.
+2. **Keep existing configurations by default.** If the intended name is unused and the cloud tools can be identified unambiguously, plan to add the cloud entry after the backup check below. If the name or tools conflict, prefer a separate host profile or an unused name such as `openmotion-cloud` only if the host can reliably distinguish and select that server's tools. Use the chosen name consistently in every configuration, login, status, and tool verification step below. Do not silently disable a plugin to resolve duplicate tools.
+3. **Back up before changing an existing configuration file.** Make a verified, restorable copy of the affected host configuration in a private local location, retaining access restrictions; never print or upload secrets. For a proposed same-name replacement, tell the user which file/scope, name, transport and origin would change, where the backup is, the impact on local use, and how to restore it. If a restorable backup cannot be made, stop.
+4. **Wait for explicit user consent before replacing a same-name conflict.** Only after the backup and the user's explicit approval of that specific replacement may you replace that entry. A request to connect, install, or create is not consent to replacement. Preserve all other entries, aliases, plugins, Skills and project files. Do not uninstall plugins as part of cloud setup. If a plugin conflict cannot be isolated, or the user declines or has not replied, leave the existing configuration unchanged and stop cloud setup until the user chooses a safe connection. Do not report success or route a cloud request to local tools.
 
-Collect the existing checkout, current profile, `DSH_HOME`, workspace data directory and request language once from the host context. Reuse an intended checkout after checking its remote and local changes; do not inspect installer internals, rescan processes or repeatedly read the same guides. For a new source installation, shallow-clone the selected branch once with optional LFS downloads disabled as shown under [Other local hosts](#other-local-hosts-source-and-mcp). Run this from that checkout using Node.js 26.11.1 and the actual existing profile:
+Read-only checks by host:
 
-```sh
-node integrations/dsh/install.ts --profile PROFILE --data-dir /absolute/workspace/data --language zh
-```
+- **Codex**: use `codex mcp list --json` and inspect installed plugins (for example `codex plugin list --json`) for bundled local stdio registrations.
+- **Claude Code**: use `claude mcp list` / `claude mcp get openmotion` and check user, local and repository scopes, including `.mcp.json`. Do not edit repository configuration as a side effect of user-level setup.
+- **WorkBuddy**: inspect `~/.workbuddy-ai/mcp.json` (or `${WORKBUDDY_CONFIG_DIR}/mcp.json`; WorkBuddy 5.9+ reads `~/.workbuddy-ai/mcp.json`, not `~/.workbuddy/mcp.json`).
+- **Cursor / Claude Desktop / other MCP clients**: inspect effective configuration and existing connectors, including `claude_desktop_config.json` where applicable.
+- **DeepSeek Harness (DSH)**: inspect the existing `mcp-openmotion` entry and any plugin adapters.
 
-Replace the profile/data arguments with this host's actual values and derive the language from the latest request. Pass `--dsh-home /absolute/dsh/home` when the current profile uses a custom home not already in `DSH_HOME`; `--url` accepts the actual local `DSH_WEB_URL`. The installer preserves model settings and unrelated profile entries, reuses matching locked dependencies and Studio build fingerprints, builds the local plugin directly without a tarball/profile package-install round trip, enables the workspace and the two native card components when absent and prepares the shared welcome/cards once. Reruns preserve the same selected IDs. An existing prepared receipt can be retained with `--resume /absolute/onboarding-receipt.json`. Official `npx skills add` installs the main Skill with `--agent universal` in this selected profile's project scope; do not separately reinstall it globally for an isolated DSH trial. A Skill CLI failure is reported without blocking the workspace.
+### Consented same-name replacement (only after the backup and explicit approval)
 
-**Finish presentation in this same turn.** Follow the compact result's `nextActions`. The profile is watched: probe activation rather than assuming a host restart is needed. If the browser still shows the old DSH interface, refresh that page once through the host's supported browser surface; otherwise report this one manual refresh as pending. Never kill DSH, invent a restart command or silently declare completion. Load `cardPresentation.skill`, then invoke **`propose_action`** with exactly `cardPresentation.arguments`. The native recommendation card opens the template library on the right of the current conversation and shows the shared localized welcome above the same three IDs. Do not open the default sample project instead, or call `openmotion_show_template_recommendations` when that separate MCP App tool is unavailable. Do not replace the welcome with a technical installation report. `onboardingComplete:false` and `awaiting_host_delivery` explicitly mean the visible welcome/cards are still pending; a healthy status route or a prepared file is not completion. When card presentation is unavailable or fails, show the same welcome and three names, summaries and preview links as text, and state the display limitation.
+Only enter this branch after Step 1's inspection, verified private backup, and the user's explicit consent to the **specific same-name entry and scope**. Re-read the entry immediately before editing; if it has changed, stop and obtain fresh approval. Never use this branch for a plugin or a different server name.
 
-Published tarballs remain available through [OpenMotion for DSH](../integrations/dsh/README.md#download-and-install-the-plugin) and [DSH plugin downloads](https://releases.open-design.ai/open-motion/integrations/dsh/stable/latest.json). This is the separate pinned-release route; preserve its source commit and checksum. Do not probe stable/test/main manifests or switch releases during the existing-checkout route. Stable becomes available after the first coordinated publication containing DSH; earlier explicit development installs can select `--channel=main`. Installation does not authorize creating or exporting a video.
+- **Codex**: for a verified user-level standalone entry, use the matching `codex mcp add` command below to replace only that entry. Do not remove plugins or other aliases.
+- **Claude Code**: its add command rejects an existing same-name entry. For an explicitly approved user-level `openmotion` replacement, run `claude mcp remove --scope user openmotion` followed by `claude mcp add --transport http --scope user openmotion '{{ORIGIN}}/mcp'`. If the approved entry is in local scope, use `--scope local` for both commands; substitute the actual approved server name consistently. Do not change a repository `.mcp.json` as a side effect of this flow. Skip the add command in the table if this replacement succeeded.
+- **File-based clients**: edit only the approved server entry in the backed-up file, changing its transport and URL while retaining every other entry and setting. If that client cannot safely replace only the selected entry, stop and preserve the local connection.
 
-## Codex: automatic source installation
+If a replacement fails or the resulting configuration cannot be verified, stop cloud setup and restore the affected entry from the verified backup without discarding unrelated changes. Verify the restored transport, origin and scope before reporting the failure. Never retry by deleting other registrations.
 
-Collect OS/CPU, Git, Node.js/npm and the current host once. Source validation uses Node.js 26.11.1. Codex must support `codex plugin add`. Preserve projects, credentials, unrelated plugins and MCP configuration. Configure only the current host.
+The commands and snippets below use `openmotion` as an example name. Use **only** the row matching the current host, and only after resolving the checks above. Do not run an add command, merge a snippet, or open an install deeplink that would overwrite an existing entry without a verified backup and explicit consent. Skip adding if the selected entry already points to `{{ORIGIN}}/mcp` via Streamable HTTP and its tools are unambiguous.
 
-Before running the installer, including setup from an existing checkout, export `OPENMOTION_ONBOARDING_LANGUAGE` in the same shell. Derive it from the latest user request's language, not the OS or host UI language. Supported codes are `zh`, `en`, `ja`, `ko`, `fr`, `es` and `pt`; normalize locale tags to their lowercase primary code and use `en` for unsupported languages. For a Chinese request, run `export OPENMOTION_ONBOARDING_LANGUAGE=zh` before the commands below so the welcome/cards are prepared in Chinese.
+| Host | Add MCP server | Auth method & notes |
+| --- | --- | --- |
+| **Codex** (default) | `codex mcp add openmotion --url '{{ORIGIN}}/mcp'` | OAuth 2.1 (host OAuth RPC, `codex mcp login --no-browser openmotion`, or `codex mcp login openmotion`) |
+| **Claude Code (CC)** | `claude mcp add --transport http --scope user openmotion '{{ORIGIN}}/mcp'` | OAuth 2.1 (`claude mcp login openmotion`); supports full local game file authoring |
+| **Antigravity (`agy` CLI / Antigravity IDE)** | `agy mcp add openmotion '{{ORIGIN}}/mcp'` (writes the user-level `~/.gemini/config/mcp_config.json`; the legacy `~/.gemini/antigravity/mcp_config.json` path is no longer read). Confirm with `agy mcp list` | OAuth 2.1 through the client UI only: in the interactive `agy` terminal run `/mcp` → `openmotion` → **Authenticate**; in the Antigravity IDE open **Additional Options (...) → MCP Servers** → `openmotion` → **Authenticate**. Then start a **new conversation** so `openmotion_*` tools load. Headless `agy -p` never starts OAuth and silently omits an unauthorized server, so do not use it to authorize or to diagnose a missing login. PAT fallback: `agy mcp add --header "Authorization: Bearer <om_pat_*>" openmotion '{{ORIGIN}}/mcp'` |
+| **DeepSeek Harness (DSH)** | Cordis plugin YAML (`transport: streamable-http`, `url: "{{ORIGIN}}/mcp"`, `Authorization: "Bearer ${OPENMOTION_TOKEN}"`) — see snippet below | Personal Access Token (`om_pat_*`) from `{{ORIGIN}}` → **Settings → Account → Personal Access Tokens** (never commit or echo raw tokens) |
+| **Cursor** | One-click HTTP deeplink `cursor://anysphere.cursor-deeplink/mcp/install?name=openmotion&config=<base64({"url":"{{ORIGIN}}/mcp"})>` or add `{"mcpServers":{"openmotion":{"type":"http","url":"{{ORIGIN}}/mcp"}}}` to `.cursor/mcp.json` / `~/.cursor/mcp.json` | OAuth 2.1 (or PAT header fallback below); supports full local game authoring |
+| **WorkBuddy** | Write Streamable HTTP server `openmotion` (`{{ORIGIN}}/mcp`) to **`~/.workbuddy-ai/mcp.json`** (or `${WORKBUDDY_CONFIG_DIR}/mcp.json`; **not** `~/.workbuddy/mcp.json`), then open **MCP 服务管理 → openmotion → 信任** (first-time trust confirmation is required or the connector stays gray/off) | **OAuth 2.1 primary + prominent PAT fallback**: after clicking **信任**, complete OAuth login; if WorkBuddy's OAuth callback fails, immediately switch to PAT header `Authorization: Bearer <om_pat_*>` (generate at `{{ORIGIN}}` → **Settings → Account → Personal Access Tokens**) so local game creation is never blocked. Verify with a read-only tool call (`opendesign_catalog` or `openmotion_get_project`). |
+| **豆包工作 (Doubao Work)** | Register remote **Streamable HTTP** MCP endpoint `{{ORIGIN}}/mcp` | **Auth checklist**: ① confirm Streamable HTTP transport (`POST`/`GET` `/mcp`), ② verify OAuth 2.1 discovery (`{{ORIGIN}}/.well-known/oauth-protected-resource/mcp`) and callback approval or configure PAT `Authorization: Bearer <om_pat_*>`, ③ verify `tools/list` exposes `opendesign_catalog` and multimodal tools |
+| **Claude Desktop / Claude.ai** | Settings → **Connectors** → **Add custom connector** → `{{ORIGIN}}/mcp` | OAuth 2.1. **Local-write limitation (Stage 1 OpenGame)**: Claude Desktop has no local disk write permission by default and cannot write/serve local game source files — recommend **Codex**, **Claude Code**, or **Cursor** for local OpenGame development |
+| **Other MCP clients (VS Code / Windsurf / generic)** | Add `{"mcpServers":{"openmotion":{"type":"http","url":"{{ORIGIN}}/mcp"}}}` (VS Code also supports `vscode:mcp/install?{"name":"openmotion","type":"http","url":"{{ORIGIN}}/mcp"}`) | OAuth 2.1 (or PAT header `Authorization: Bearer ${OPENMOTION_TOKEN}`) |
+| **ChatGPT** | Settings → **Connectors** → **Add MCP Server** → `{{ORIGIN}}/mcp` | OAuth 2.1 (Video / Cloud projects only; Stage 1 local game authoring is hidden in Game Studio until Stage 2 cloud-hosted games launch) |
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/nexu-io/openmotion/main/install.sh -o /tmp/openmotion-source-install.sh
-bash /tmp/openmotion-source-install.sh
-```
+### Client configuration templates
 
-`OPENMOTION_INSTALL_DIR` selects a persistent empty absolute destination. The script downloads one shallow snapshot, installs locked dependencies, builds Studio, registers the local plugin, probes MCP and prepares the template library. Do not separately run npm start, install dependencies again or inspect unrelated repositories.
+- **DeepSeek Harness (DSH — PAT Streamable HTTP YAML)**:
+  ```yaml
+  - insert:
+      - id: mcp-openmotion
+        name: '@deepseek-ai/dsh-mcp-client'
+        config:
+          serverName: openmotion
+          transport: streamable-http
+          url: "{{ORIGIN}}/mcp"
+          headers:
+            Authorization: "Bearer ${OPENMOTION_TOKEN}"
+          failOnStartupError: true
+          toolCallTimeoutMs: 180000
+  ```
+- **WorkBuddy (`~/.workbuddy-ai/mcp.json`) / Generic PAT fallback JSON** (when OAuth 2.1 is unavailable or blocked by the client; in WorkBuddy remember to open **MCP 服务管理 → openmotion → 信任**):
+  ```json
+  {
+    "mcpServers": {
+      "openmotion": {
+        "type": "http",
+        "url": "{{ORIGIN}}/mcp",
+        "headers": {
+          "Authorization": "Bearer ${OPENMOTION_TOKEN}"
+        }
+      }
+    }
+  }
+  ```
 
-If the intended checkout already exists, inspect its remote, version and local changes first, then run `bash scripts/install-motion.command` from that checkout. Preserve an active or foreign source; never overwrite it or silently switch installations. Preserve an existing `MOTION_DATA_DIR` and use the same workspace for Studio and MCP. Source reinstallation checks content fingerprints for the build inputs and generated outputs, rather than only the presence of index.html. Matching builds are reused; source-only changes rebuild without reinstalling matching dependencies, while a changed lockfile or missing installation reruns npm ci. A checkout without a prior fingerprint needs one initial rebuild. Prebuilt ZIPs retain their sealed editor. Keep projects and credentials outside the checkout. Read the checkout's AGENTS.md before repository changes.
+- **Optional entry Skill (non-blocking)**: you may install the lightweight `openmotion` Skill once via `npx --yes skills@1.9.0 add nexu-io/openmotion --skill openmotion --global --agent <codex|claude-code|universal> --copy --yes` (skip if already installed, `OPENMOTION_SKIP_PUBLIC_SKILL=1`, or if network/permissions fail). Detailed workflows — including all 21 OpenGame sections (`opendesign://workflow/game/*`) and video workflows — are served dynamically from the cloud MCP via `resources/read` (`openmotion://workflow/*`).
 
-Command-local Git LFS overrides keep optional media as pointers even when global LFS configuration is stale. No global Git configuration is changed. A read-only source check runs before dependency work; unknown inventory or installed-source conflicts stop with a concrete recovery instruction. See [clone size and optional media](repository-storage.md).
+## Step 2: Authorize via OAuth 2.1
 
-The installer saves phase timings and an immutable onboarding receipt under `.artifacts/install/`. Complete onboarding in the same turn: open the real library once, publish the prepared HTML into the current chat's permitted visualization directory, then emit the publication result's complete `finalReplyMarkdown` verbatim (maintained welcome followed by the card reference). Do not summarize the welcome or replace it with a status report; keep connection diagnostics in progress updates. If recovery confirms the welcome was actually delivered earlier, publish with `--welcome-delivered` to return cards only. Only the three frozen selections are embedded, with complete silent project previews and posters. Open the library once and use that call's result or initial page state; do not add visibility, screenshot, inventory or playback audits. If opening fails or is unconfirmed, replace the library-visible heading with the actual result and usable link; installation remains installed. A queued host refresh uses the saved recovery command without reinstalling or resampling. Presentation and automatic current-chat MCP activation are independent: missing host control does not block the HTML cards, and visible cards do not prove automatic activation. Never enqueue internal instructions as another user message. Download time depends on the network.
+1. **Skip login if already authorized**:
+   - Verify the selected server and exact origin first. If using a separate name or profile, substitute it throughout these examples and verify that tools come from that server before proceeding.
+   - In **Codex**, if `codex mcp list --json` confirms `openmotion` has `"transport": { "type": "streamable_http", "url": "{{ORIGIN}}/mcp" }` (`transport.type === "streamable_http"` and `transport.url === "{{ORIGIN}}/mcp"`) and already reports `"auth_status": "o_auth"` (with no conflicting legacy local `openmotion` plugin), skip login and go straight to Step 3.
+   - In **Claude Code**, run `claude mcp get openmotion` — if transport is HTTP pointing to `{{ORIGIN}}/mcp` and status is already **`Connected`**, skip login and go straight to Step 3.
+   - In **Antigravity**, if `openmotion_*` tools are already available from the verified cloud endpoint in the current conversation, skip login and go straight to Step 3. `agy mcp list` only shows configuration, not authorization status.
+2. **Run login (prefer the host's built-in browser when available)**:
+   - **Hosts with a built-in browser (e.g., Codex Desktop / CUA)**:
+     - **Prefer completing OAuth inside the host's built-in browser** (such as `open_in_codex` with `placement: "right"`, `target: { type: "browser", url: authorizationUrl }`, or CUA IAB) so the user signs in and approves access in the same browser that will later display the cloud editor:
+       1. **Host-managed OAuth RPC (preferred — survives across turns)**: when the host exposes an OAuth RPC returning `authorizationUrl` (such as Codex Desktop `config/mcpServer/reload` + `mcpServer/oauth/login` with `{ "name": "openmotion", "timeoutSecs": 300 }`), call it and **prefer opening `authorizationUrl` directly inside the host's built-in browser**. Because the host owns the callback listener, you may send the short login prompt and end your turn to wait for the user.
+       2. **CLI login (`codex mcp login --no-browser openmotion`) — process-bound callback listener**: only use this when no host OAuth RPC exists **and** the current shell can keep the CLI process alive (`180–300s` timeout) inside an interactive PTY / persistent shell with stdin kept open (do **not** close stdin with `< /dev/null`) until it exits `0`. It suppresses the default system browser launch, prints the authorization URL, and listens on `http://127.0.0.1:<port>/callback` **only while the CLI process stays running**—capture the printed URL, open it in the host's **built-in browser**, and wait for exit `0` in the same turn. **Never launch `codex mcp login` in an Agent shell and end your turn (or let a short shell timeout expire) while waiting for the user to click Allow / 同意授权**, or the loopback listener will terminate and the callback URL will fail with `ERR_CONNECTION_REFUSED`.
+       3. **If the host lacks an OAuth RPC and cannot keep a shell login process alive while waiting for user approval**: skip shell-launched CLI login and immediately use **Step 2.3 Fallback** below so the user runs `codex mcp login openmotion` in their own persistent local terminal (or clicks **Connect / Log in** in the client UI).
+     - Send only a brief prompt to sign in and click **Allow / 同意授权** (and share the clickable link if needed; never mention onboarding, templates, or internal verification), then wait for completion.
+     - If `--no-browser` is unsupported by the local CLI, the host cannot open the URL in a built-in browser, or sign-in/callback is blocked inside the built-in browser (for example, third-party OAuth restrictions or localhost callback blocking), fall back to running `codex mcp login openmotion` in the shell (timeout `180–300s`), which opens the user's system browser and listens for the callback:
+       - Exit `0`: authorization succeeded — proceed immediately to Step 3 without asking the user to confirm.
+       - Non-zero exit (e.g., user clicked **Deny / 拒绝** or canceled): report briefly that authorization was not completed and stop.
+   - **Antigravity (`agy` CLI / Antigravity IDE)**: there is no shell login command. Do not loop on `agy -p` tests—they cannot start OAuth and only report that tools are missing. **Stop** and tell the user in plain language (`LANG`) to do one thing: in the `agy` terminal type `/mcp`, choose `openmotion`, click **Authenticate**, sign in and click **Allow / 同意授权** (IDE: **... → MCP Servers → openmotion → Authenticate**), then open a new conversation and send the request again. Authorization granted to another host (for example Codex) does not carry over to Antigravity.
+   - **CLI hosts without a built-in browser (Codex CLI / Claude Code)**:
+     - **Codex CLI**: run `codex mcp login openmotion` directly in the shell with a generous timeout (`180–300s`). It automatically opens the user's system browser and listens for the OAuth callback (continue on exit `0`; report briefly and stop on non-zero exit).
+     - **Claude Code**: run `claude mcp login openmotion` directly with a generous timeout (`180–300s`). If the shell reports stdin is not a terminal, launch it inside a PTY and poll the log until authentication completes (if the browser did not open, share the printed authorization URL):
+       - macOS: `script -qF /tmp/openmotion-login.log claude mcp login openmotion < /dev/null > /dev/null 2>&1 &`
+       - Linux: `script -qfc "claude mcp login openmotion" /tmp/openmotion-login.log > /dev/null 2>&1 &`
+       - Once authenticated (`Authenticated with` / exit `0`), proceed immediately to Step 3. If denied/failed, report briefly and stop.
+3. **Fallback when shell cannot open a browser or bind localhost (sandboxed / remote / headless)**:
+   - If the host exposes a non-blocking OAuth RPC (e.g. Codex Desktop `config/mcpServer/reload` + `mcpServer/oauth/login` with `{ "name": "openmotion", "timeoutSecs": 300 }`), call it to get `authorizationUrl`, open it in the built-in browser when available or send only the clickable link with a brief note to sign in / click **Allow / 同意授权** and reply when done (never mention onboarding, templates, or internal verification), and end your turn to wait.
+   - Otherwise, **stop** and tell the user in plain language (`LANG`) using **only** their host's single action:
+     1. Run `claude mcp login openmotion` / `codex mcp login openmotion` in their local terminal (add `--no-browser` over SSH; in Claude Code or the Antigravity `agy` terminal they can also use `/mcp` → `openmotion` → **Authenticate**; in GUI clients, click **Connect / Log in**).
+     2. Sign in to their OpenDesign account (skipped if already signed in) and click **Allow / 同意授权**.
+     3. Ask them to reply once authorized to continue (e.g., "授权完成后告诉我一声即可。" / "Let me know once you've authorized."). **Never** mention verification details, onboarding, template library, or recommended templates in this waiting message.
 
-## Other local hosts: source and MCP
+> **Silent browser-session context (do NOT mention proactively to the user):**
+> A host's built-in browser uses an isolated profile and does not share login cookies with the user's system browser (Chrome/Safari/etc.); sessions in the two browsers stay independent. **Never bring this up unprompted** during setup, authorization, or normal project opening. Use this knowledge **only** if the user asks why their built-in browser and system browser show different sign-in states, or if an opened project hits the Studio sign-in or workspace-mismatch gate after authorization happened in a different browser (in which case, concisely guide them to sign in or switch to the same OpenDesign account and workspace in that browser).
 
-Use Git, npm and Node.js 26.11.1:
+> **HARD GATE — Never run Onboarding while login is still pending:**
+> If the user still needs to sign in or approve access in the browser, **end your turn after sending the short login guidance** and wait for their reply. Do **NOT** call `/api/onboarding/prepare`, do **NOT** claim OpenMotion is connected (`🎉 OpenMotion 连接好啦`), and do **NOT** mention or print the welcome message or template recommendations in the same reply as a pending login prompt.
 
-```sh
-git -c filter.lfs.process= -c filter.lfs.smudge= -c filter.lfs.required=false clone --depth 1 --single-branch --branch main https://github.com/nexu-io/openmotion.git
-cd openmotion
-npm ci
-npm run build:studio
-npm start
-```
+## Step 3: Verify connection & Continue (Mode A Onboarding / Mode B Task)
 
-Open the actual studioUrl or previewUrl printed at startup. Follow [manual MCP configuration](../README.md#manual-mcp) and the [host adapter guide](agent-adapters.md) to connect this checkout's mcp.ts and the same data directory. Source preview/export also need working Chrome/Chromium and FFmpeg/ffprobe; see [runtime setup](usage.md). Merely starting Studio does not register an Agent connection. Once connected, run `node scripts/install-onboarding.mjs --host HOST` from the checkout using this connection's `MOTION_DATA_DIR`, replacing `HOST` with the actual host name such as `claude`. Then follow the shared onboarding below using the returned three IDs and presentation arguments.
+Run this section only after confirming the authorized connection belongs to the selected cloud endpoint. Before any tool call, verify the tools come from that endpoint and are not ambiguous with local tools. **Authorization must be complete** (already `"o_auth"` / `Connected`, `mcp login` exited `0`, or the user confirmed authorization). In **Mode A (pure setup)**, run verification, `/api/onboarding/prepare`, template-library opening, and card preparation silently—do not send progress commentary announcing "I will open the template library", "I will show three onboarding templates", or "I will use a visualization skill to make preview cards". In **Mode B (task-driven handoff)**, skip onboarding completely and resume the user's task directly.
 
-After source setup, follow [Installation-success reply](#installation-success-reply) below. Do not run the npm setup as well.
-
-## Published npm application
-
-Use this alternative only when the user selects npm. Read the [stable guide](https://releases.open-design.ai/motion) or the explicitly selected [test guide](https://releases.open-design.ai/open-motion/dev/install.md). Do not guess a package version or execute unresolved placeholders below. The release generator fills this section and the shared onboarding contract from this same file. Generated npm guides also pin the public Skill source to the application's release commit; source readers use main. Do not fetch main's Skill as an extra step for a pinned release.
-
-Codex can also use a pinned bootstrap: run `bash install.sh --package EXACT_PACKAGE_SPEC` from the checkout, using the exact published `@openmotion/app@VERSION`. A reviewed HTTPS candidate or an absolute local `.tgz` requires `OPENMOTION_INSTALLER_SHA256` from its matching manifest before this command. With no arguments `install.sh` still uses source; other hosts use the published guide's `openmotion setup --host` command.
-<!-- source-only:end -->
-
-This guide pins the complete npm application `{{PACKAGE_SPEC}}` on the **{{CHANNEL}}** software channel. It includes MCP, the built Studio and production Skills. The default template environment is **{{TEMPLATE_ENVIRONMENT}}**: new test versions embed DEV defaults, stable versions embed prod, and previously published versions keep their original environment.
-
-If you are reading this file in the source repository and see `{{...}}`, it is a template, not a published installation instruction. Do not guess a package name or version.
-
-## Instructions for the Agent
-
-1. Collect OS/CPU, Node.js/npm versions and the current Agent identity together, using the host's supplied context where available. Node.js 22.18+ with npm and the Agent must already be installed. Supported native targets: {{TARGETS}}. If a macOS target has no declared minimum version, proceed with setup and native executable checks; do not infer a minimum from the build/test machine's OS version. Do not claim support for another target from package-download success.
-2. Select the current host explicitly: `codex` (Codex), `claude` (Claude Code), `deepseek` (DeepSeek Harness) or `workbuddy` (WorkBuddy) have registration adapters. Any other local Agent, such as OpenCode, Cursor Agent or Gemini CLI, passes its own lowercase name (for example `opencode`); setup installs the same application and Skills, leaves that host's configuration unchanged and returns `agentRegistration` for the Agent to add to its own MCP configuration. Never borrow another host's adapter. An explicit user selection takes precedence. Do not infer the current host from which CLIs happen to be installed. Ask only when the current host or required profile cannot be established. Configure only that host; preserve projects, credentials and unrelated MCP/Skills settings.
-3. For a test candidate, use a separate host profile, application home, project data and Skills directory. Keep those paths and reuse them for prepare and future reconnects. The [platform installation recipes]({{DETAILS_URL}}) describe the actual supported options. Do not run a test candidate into the user's daily profile by default.
-4. Choose exactly one setup command below, applying the test isolation paths first when required. Setup starts checked video-component downloads in the background. Do not wait for prepare to connect MCP, create/edit projects or open ordinary preview. Studio shows preparation status and retry; media import, automated capture and export require their respective components. Compatible phase-one updates can keep existing connections; reconnect closed or incompatible transports. Verify the selected installation/workspace with one actual `openmotion_get_project` call, reusing setup's successful same-chat read when available. Complete Tool/Skill inventory comparison belongs to development/release acceptance, not ordinary installation. If this chat has not loaded them or still points at another installation, use `onboarding.directAccess` below; registration alone does not prove native loading. Do not postpone the installation reply or template library opening until a new chat or the first MCP call.
-5. On successful setup, follow the installation-success reply below in this same conversation. Open the template library without creating a project. Installation does not authorize downloading template project source, rendering or calling a paid model. Report a failed installation honestly; do not claim success until it is fixed.
-
-For npm network failures, automatically try `https://registry.npmjs.org` then `https://registry.npmmirror.com`, at most once per registry, counting the initial failed attempt. Respect an explicitly selected registry and host policy. Set `npm_config_registry` and `npm_config_fetch_retries=0` only for that attempt, including setup's npm child process. Keep the exact version; verify any mirrored tgz against the matching immutable guide's SHA256 before executing it. If both fail, follow [npm download recovery]({{DETAILS_URL}}#npm-download-failures) for network checks and a terminal handoff. Permission or checksum failures stop immediately. A local tgz still needs npm access for setup's production dependencies.
+1. **If `openmotion_*` tools (such as `openmotion_get_project` or the OpenGame catalog tools) are already available in this session**:
+   - **Mode A (pure setup)**:
+     - If the user asked specifically to connect **OpenGame** (standalone game setup with no video request): confirm the cloud MCP connection is live, mention they can browse `{{ORIGIN}}/studios/game` or send any game brief / template remix request, and stop — **do not run video starter template onboarding**.
+     - Otherwise (general OpenMotion / video setup): call `openmotion_get_project({})` on the selected cloud server once to verify workspace access (an authorized OAuth client can access all of your projects in the selected workspace), then proceed directly to [Installation-success reply](#installation-success-reply) in this conversation.
+   - **Mode B (task-driven handoff — including ALL OpenGame tasks)**: do **not** run `/api/onboarding/prepare` or show generic video onboarding template cards — for game creation, official template remix, community inspiration remake, or 2D/3D game asset search, read `opendesign://workflow/game/start` via `resources/read` and continue the game task immediately; for video tasks, call `openmotion_get_project` (or `openmotion_get_template` / `openmotion_get_skill` as requested) and continue directly.
+2. **If registration and authorization succeeded, but this installation session has not loaded `openmotion_*` tools yet**:
+   - Confirm registration/auth (`codex mcp list --json` showing `"auth_status": "o_auth"`, or `claude mcp get openmotion`). Do **not** reinstall or restart the host.
+   - **Auto-handoff to a ready session when the host supports creating and switching conversations (e.g. Codex Desktop)** — skip this if the current conversation was already started as a handoff:
+     1. Discover host thread tools via `tool_search` (or scan visible tools) for `create_thread`, `send_message_to_thread`, `navigate_to_codex_page`, `set_thread_title`, and `list_projects`.
+     2. Preserve the current workspace/project container (use the same project/workspace target if this chat is project-scoped; stay projectless if projectless).
+     3. Create a new conversation (optional title: `OpenMotion`) and send the handoff message in `LANG` so the new session loads all `openmotion_*` tools (make sure the new thread actually contains this message—if `create_thread` does not take an initial message, call `send_message_to_thread` immediately):
+        - Include the exact cloud endpoint and chosen server name in the handoff. The new session must verify the actual cloud tools before any calls; if ambiguous, stop and preserve existing local configuration.
+        - **Mode A (pure setup)**:
+          - `zh`: `OpenMotion 云端 MCP（{{ORIGIN}}/mcp，服务名 <serverName>）已连接并授权。请先核对工具来源，再调用 openmotion_get_project({}) 验证工作区访问，打开模板库并调用 {{ORIGIN}}/api/onboarding/prepare?lang=zh-CN 展示欢迎语和 3 张精选模板推荐卡片（不要输出内部验证细节或安装指南链接），等待用户发送具体创作需求后再创建项目。`
+          - `en` (or localize to `LANG`): `OpenMotion Cloud MCP ({{ORIGIN}}/mcp, server <serverName>) is connected and authorized. Verify the tool origin, then call openmotion_get_project({}) to verify workspace access, open the template library, and call {{ORIGIN}}/api/onboarding/prepare?lang=en to deliver the localized welcome copy and 3 template preview cards (without internal verification notes or installation guide links). Wait for the user's creative brief before creating a project.`
+        - **Mode B (task-driven handoff)**: forward the user's **complete original task/prompt verbatim** (preserving game brief, official game template ID, community inspiration link, `projectId`, `templateId`, `skillId`, URLs, and all requirements) prefixed with one short status line (e.g. `OpenGame / OpenMotion 云端 MCP（{{ORIGIN}}/mcp，服务名 <serverName>）已连接完成，请直接继续以下任务（跳过视频模板新手引导）：` / `OpenGame / OpenMotion Cloud MCP ({{ORIGIN}}/mcp, server <serverName>) is connected. Continue directly with the task below (skip video template onboarding cards):`). Never drop the user's task context during auto-handoff.
+     4. Call `navigate_to_codex_page` (or the host's switch tool) to move the user straight into the new conversation.
+     5. In this installation conversation, briefly confirm authorization and the switch. For Mode A, invite the user to send their creative request in the new chat. For Mode B, tell them their original request is already there. Show onboarding cards only in the new chat if applicable.
+   - **Fallback when the host cannot create or switch chats, or handoff fails**. Confirm authorization and give the next action in `LANG`. In Codex, say `OpenMotion is connected and authorized. Open a new Codex chat and send your creative request there.` In Chinese, say `OpenMotion 已连接并授权。请打开一个新的 Codex 聊天，并在那里发送你的创作需求。` For Mode B, ask the user to resend their original request there. In another MCP client, refer to a new conversation in that client.
 
 <!-- installation-onboarding:start -->
 ## Installation-success reply
 
-Accept presentation and automatic MCP activation independently.
+Run this section only in **Mode A (pure setup)** after authorization is complete and the current conversation has the OpenMotion tools. Use the fallback above if the tools have yet to load.
 
-### Presentation acceptance
+> **Output purity rule**. Emit the exact maintained welcome copy returned by `/api/onboarding/prepare` **verbatim**. Keep verification details and the Agent installation guide out of the welcome.
 
-1. Open the actual local template library once, without creating a project. Detailed library inspection is unnecessary.
-2. On every Agent, deliver the maintained localized welcome and exactly three full-duration project-preview cards. Choose a supported native MCP App, DSH action-card component, or host HTML surface; host identity alone is not a reason to use text. On Codex, publish the self-contained HTML fragment and place its returned content reference directly after the welcome in the final reply. Native MCP Apps remain an alternative for original reference films when native tools are available. Claude and other hosts use their supported card surface; DSH uses its action cards. If no card surface is supported or a real presentation attempt fails, show the same three template names, summaries and preview links as text in the same order. Retain the shared welcome/introduction and explain the card limitation briefly; do not claim that a card was displayed. A general DSH workspace gallery is not a substitute for the three installation recommendations.
-3. Preserve the three IDs/order sampled without replacement from the four-entry pool in `shared/onboarding-templates.ts` (the catalog IDs referenced by PR #472). Use the presentation tool's result or the host's normal rendering; do not start an additional visibility audit. Publication or a queued operation alone is not confirmed display. Image decoding, advancing video playback and enlarged-preview checks belong to development/release acceptance; do not run or wait for them during installation. Record media failures separately without invalidating installation, connection or confirmed card visibility. Human audiovisual review remains separate.
+### 1. Prepare frozen 3-of-4 recommendations from the cloud API
 
-`onboardingStatus` and `onboardingComplete` describe presentation only. Setup and connection recovery leave it `awaiting_host_delivery` and incomplete until visible delivery is confirmed; library preparation failure remains `preview_unavailable`. `hostHandoff.automaticActivation`, its reason and `hostSessionVerified` report the independent connection check. A working native connection can present the component even when the installer's control socket is unavailable. Visible cards do not prove that installation loaded MCP automatically, and activation failure does not invalidate an otherwise verified presentation.
+Call the stateless cloud onboarding endpoint **once** with `LANG`:
 
-### Self-contained project previews (default)
+```sh
+curl -fsSL -A "{{SKILL_USER_AGENT}}" "{{ORIGIN}}/api/onboarding/prepare?lang=${LANG}"
+```
 
-Default preparation freezes three IDs/order once across `catalog`, `inlinePresentation`, `hostHandoff` and recovery. It returns `prepared` with an integrity-locked HTML path, SHA256 and the selected IDs. The fragment embeds only those three projects' prebuilt WebM (VP9)/JPEG bytes. Complete silent videos retain 12 fps, with widths up to 512 px and two-pass VP9 encoding at 28–48 kbit/s per template. A CRF 16 intermediate avoids compounding compression loss; JPEG posters come directly from that intermediate. The builder reserves a media budget for the longest three-film combination, and regression tests render all four three-of-four combinations in every supported language. The renderer enforces the complete document's 1,000,000-byte limit; changing codecs does not guarantee fine-text or full-screen fidelity. Explicit builtin examples retain their existing MP4 previews. It needs neither external media origins nor current-chat MCP activation. Publish it with `scripts/inline-onboarding.mjs --publish-from PATH --sha256 SHA256 --host-directory DIRECTORY` using the current chat's explicitly permitted visualization directory. Publication reads the frozen language from the hash-verified document and returns `finalReplyMarkdown`, containing the complete maintained welcome followed by `contentReference`. After successful library opening, emit that complete field verbatim as normal final reply text (use the truthful heading exception below otherwise); do not summarize it or replace the introduction with an installation-status report. Report connection diagnostics separately in progress updates. If the welcome was actually delivered earlier, publish with `--welcome-delivered` to return only the card reference. The document itself contains cards only. A prepared/published file does not establish visible delivery.
+It returns:
+- `templateIds`: three distinct curated IDs sampled without replacement from `shared/onboarding-templates.ts` (keep this exact order across every surface and retry; pass `&templates=id1,id2,id3` on retry so the selection never redraws).
+- `libraryUrl`: `{{ORIGIN}}/?templates=1`.
+- `welcomeMarkdown`, `fallbackWelcomeMarkdown`, `noSidebarWelcomeMarkdown`, and `noSidebarTextWelcomeMarkdown`: localized maintained welcome copy in `LANG`.
+- `inlineHtmlUrl`, `inlineHtmlSha256`, and `inlineHtmlBytes`: self-contained `< 1,000,000`-byte HTML card fragment with embedded silent VP9 WebM previews and JPEG posters.
+- `cardPresentation`: exact arguments for `openmotion_show_template_recommendations`.
+- `dshCardPresentation`: exact `propose_action` arguments formatted for DSH's `detailsSchema` (`id`, `title`, `description`, video `previewUrl`, `posterUrl`, `duration`).
+- `templates`: ordered metadata (`position`, `templateId`, `title`, `summary`, `durationSeconds`, `previewUrl`, `posterUrl`, `videoUrl`) for text fallback.
 
-These are **silent renders of the repository's editable projects**, not original reference films or a claim of verified recreation fidelity. All four previews are prebuilt by maintainers with `node scripts/build-onboarding-previews.mjs`; installation does no rendering or media download. The builder uses pinned Hyperframes, Chrome and FFmpeg, strips audio only in scratch copies, preserves complete project duration, and records source/media hashes. `--hydrate-fonts` may retrieve hash-verified project fonts missing from a source checkout. Original reference videos are never downloaded for embedding. No source project is changed by the build. HTML project-card descriptions use a localized introduction label followed by the localized summary: `简介：` (zh), `Summary: ` (en), `概要：` (ja), `소개: ` (ko), `Présentation : ` (fr), `Resumen: ` (es) and `Resumo: ` (pt). The typed `inlineDescriptionPrefixes` dictionary in `mcp-ui/template-recommendations/i18n.ts` covers every supported language; rendered-card regression checks enforce the labels in all seven languages. Media provenance is documented here rather than repeated in card descriptions. Always pass the user request language explicitly when preparing installation HTML; the renderer default is English.
+Never substitute built-in examples (`product-promo`, `nyt-graph`, `decision-tree`) for the curated onboarding pool unless the user explicitly asks for them.
 
-### Native original reference cards (alternative)
+### 2. Open the cloud template library once (without creating a project)
 
-Native MCP Apps retain the original reference films and their declared media origin. For hosts using a supported native MCP App route and a working native connection, call `openmotion_show_template_recommendations` with the exact prepared IDs/order, request language and `onboarding:true`. After successful library opening this displays the maintained welcome above the three cards; do not duplicate it in the final reply. If library opening failed or is unconfirmed, use `onboarding:false` and a truthful reply as described below. Use `onboarding:false` after a welcome already delivered. Explicit `renderInlineOnboarding({previewSource:'reference', ...})` returns `native_required`, since the document renderer cannot inherit native App media policy. Preserve the selection; do not substitute builtins or alter host security. A shell presentation call does not mount a native component. Original reference playback requires network access.
+- Call `openmotion_open_preview({ "target": "templates", "action": "open" })` to obtain `previewUrl` and use `prepare.libraryUrl` (`{{ORIGIN}}/?templates=1`) if needed.
+- On hosts with a right-hand browser pane (such as Codex Desktop `open_in_codex` with `placement: "right"`, CUA `cua.createBrowserTab('iab', url, { visible: true })`, or DSH workspace view), open or reuse that tab **once**. Do not run extra snapshots, screenshots, inventory, layout, or playback audits.
+- On CLI hosts without a right-hand browser pane (such as Claude Code terminal), do **not** claim a right-hand library opened—provide the clickable `libraryUrl` using `noSidebarWelcomeMarkdown` / `noSidebarTextWelcomeMarkdown`.
+- Never create a placeholder project during onboarding.
 
-### DSH conversation cards
+### 3. Deliver the localized welcome and three template preview cards
 
-For the integrated DSH workspace, load `openmotion-template-recommendations` before calling `propose_action` with action `openmotion_template_recommendation`. On installation, use `details.onboarding=true`, the request language, `libraryOpened` only after confirmed opening, and exactly the three prepared IDs/order. Read each selected template to fill truthful title, summary and preview/poster links; do not infer editable source from the card's provenance. Do not resample. Use the maintained welcome in the card, or stream it once above the card without duplicating it. Card preview and selection never create a project; continue only after the user's creation brief. If this host lacks action-card support, try another supported card surface, otherwise give the same three text recommendations.
+Choose the best supported card surface for the current host (host identity alone is not a reason to downgrade to text):
 
-### Automatic current-chat activation
+1. **Native MCP App (when `openmotion_show_template_recommendations` is natively discovered)**:
+   - Call `openmotion_show_template_recommendations` with `prepare.cardPresentation.arguments` (`{ templateIds, language, onboarding: true }`) when the right-hand library opened (the component renders the welcome above the three interactive cards—do not duplicate it in text).
+   - If the host has no right-hand pane or library opening failed/is unconfirmed, pass `prepare.cardPresentation.cardsOnlyArguments` (`onboarding: false`) and emit `prepare.noSidebarWelcomeMarkdown` in reply text.
+2. **Self-contained HTML visualization cards (Codex default when the native MCP App is unavailable)**:
+   - Download into the current chat's explicitly permitted visualization directory:
+     ```sh
+     curl -fsSL -A "{{SKILL_USER_AGENT}}" "<prepare.inlineHtmlUrl>" -o "<HOST_VISUALIZATION_DIR>/openmotion-welcome.html"
+     ```
+   - Verify SHA-256 matches `prepare.inlineHtmlSha256` and size is `< 1,000,000` bytes.
+   - Emit `prepare.welcomeMarkdown` verbatim (when the right-hand library opened) or `prepare.noSidebarWelcomeMarkdown` (otherwise), followed immediately by:
+     `visualize{"path":"<HOST_VISUALIZATION_DIR>/openmotion-welcome.html"}`
+   - Do not summarize the welcome or replace it with a technical status report.
+3. **DSH conversation cards**:
+   - Load `prepare.dshCardPresentation.skill` (`openmotion-template-recommendations`) and call `propose_action` with `prepare.dshCardPresentation.arguments` (setting `details.libraryOpened: true` only after confirmed library opening). Do **not** pass raw `prepare.templates` directly: DSH expects `id`, `description`, `duration`, and video-stream `previewUrl` (`videoUrl`), which `prepare.dshCardPresentation.arguments.details.templates` already supplies.
+4. **Text fallback (CLI / hosts without card UI, or when card rendering fails)**:
+   - Emit `prepare.fallbackWelcomeMarkdown` (if a right-hand library opened) or `prepare.noSidebarTextWelcomeMarkdown` (otherwise), then list the exact three items from `prepare.templates` in order with **title**, **summary**, and clickable **`previewUrl`**, and briefly note that this client does not render interactive preview cards.
 
-Reuse setup’s successful same-chat workspace read; do not repeat it in the Agent. This is a separate acceptance track: installation must automatically load the native tools and verify the installed workspace in the installing chat. Registration, an independent handshake, a queued refresh or a later connected chat does not establish that result. Record the installation/chat identities and actual host recovery path; do not infer automatic activation from presentation acceptance.
+### Welcome copy reference
 
-Source and npm setup use `prepareInstallationFlow`. After registration, an existing supported Codex control connection checks `thread/loaded/list` for the calling `CODEX_THREAD_ID`. A healthy native connection is reused. Missing/stale tool discovery, an outdated application version or a mismatching immutable card resource requests one `config/mcpServer/reload`. The refresh is queued for a host tool boundary; an immediate status read is not its completion.
-
-After that tool step finishes, execute the returned `recovery.command`/`recovery.args` in this same turn. The private immutable receipt preserves the chat, application, workspace, language, three IDs/order and library URL. Recovery performs verification only: no reinstall, library startup, resampling or additional reload. Native discovery and `openmotion_get_project` must verify the expected workspace through the calling thread before `hostSessionVerified` is true. They do not prove visible welcome/cards.
-
-Use `OPENMOTION_CODEX_SOCKET` for an explicitly known existing control entry, otherwise use the current profile's default entry. Resolve that entry with `realpath`; current-user-owned symlinks are supported when the resolved target is a current-user-owned socket in a current-user-owned directory that is not group- or world-writable. Pass the verified canonical path to the CLI proxy, then verify that the existing host has this chat loaded before any reload. Resolving this known entry is supported discovery, not endpoint guessing. Missing, dangling, cyclic, foreign-owned and unsafe targets remain blocked.
-
-Do not scan unrelated paths for endpoints, start another app-server to simulate this chat, alter host listeners/security, inject instructions through `codex queue` or automatically restart Codex. If the user explicitly chooses to reconnect, record it as manual recovery; it does not establish automatic activation in the original installing chat. A private-stdio host with no supported reload capability blocks automatic-activation acceptance. Retain that reason independently in diagnostics and the receipt. Use already working native tools directly to deliver the welcome/cards; do not withhold presentation because the script control socket is missing.
-
-Codex plugin setup reaches this contract through `extensions.com.openai.onboardingSkill`. Its directory must also be in the plugin's `skills` roots. CLI registration alone does not invoke the desktop install callback or create a current-chat refresh capability. Installed files, current-chat connection and visible native delivery are separate outcomes.
-
-### Open the library
-
-Use `openmotion_open_preview({target:"templates"})` when loaded, otherwise setup's exact `preview.previewUrl`. Open it using the current Agent's supported browser surface (Codex's right-hand browser or DSH's workspace template view), preserving embedding parameters and reusing its tab. With CUA, create it using `cua.createBrowserTab('iab', previewUrl, {visible:true})`, mark it as a deliverable and complete mandatory browser bookkeeping. Otherwise use the supported `open_in_codex` browser target with `placement:"right"` and no other thread ID. Use only the opening call's result or initial page state; do not add hidden-tab/reveal choreography, snapshots, screenshots, inventory, layout or media checks. If the call fails, is only queued or cannot confirm opening, report the actual result and a usable URL without claiming visibility. Library-opening failure does not invalidate installation or block the welcome/cards; change the library-visible heading as described below. Never create a placeholder project or submit project display receipts for the library.
-
-### Welcome copy and blocked delivery
-
-The native component uses the shared localized welcome dictionary. The Chinese welcome begins:
+When the right-hand library opened, the maintained Chinese welcome is:
 
 ```text
-🎉 OpenMotion 安装好啦，右侧就是模板库！
+🎉 OpenMotion 连接好啦，右侧就是模板库！
 
 我是你的开源视频创作搭档，我有丰富的高水准视频模板，也支持从参考视频或一个灵感出发，和你一起创作精彩的视频。
 
@@ -156,73 +237,20 @@ The native component uses the shared localized welcome dictionary. The Chinese w
 不想自己找？先看看我挑的这 3 个 👇
 ```
 
-If no supported card route can be displayed and the library opening succeeded, use these three maintained paragraphs for Chinese requests, then list the same three prepared template names, summaries and preview links as text:
+When there is no right-hand browser pane (or opening failed/is unconfirmed), replace only the first line with a truthful heading plus the clickable library link (e.g. `🎉 OpenMotion 连接好啦！模板库：{{ORIGIN}}/?templates=1`), keeping the rest unchanged.
 
-```text
-🎉 OpenMotion 安装好啦，右侧就是模板库！
+### Completion boundary and next turn
 
-我是你的开源视频创作搭档，我有丰富的高水准视频模板，也支持从参考视频或一个灵感出发，和你一起创作精彩的视频。
-
-模板库支持搜索，也可以随意浏览，找到喜欢的点击「复刻模板」就能开始你的创作！
-```
-
-Use the same localized introduction/discovery wording across Codex, Claude, DSH and other Agents; adapt only the location of the library and whether recommendations are cards or text. Never claim a right-hand library opened in a host without one. The top-level `welcomeMarkdown` supplies these paragraphs in the request language. After a successful library opening, use the maintained copy without an extra status report. If the opening failed, was only queued or cannot be confirmed, replace its library-visible heading with a concise statement of the actual result and the usable library URL when available. Retain the introduction; deliver prepared cards when possible. This exception also applies to the library-visible heading in published `finalReplyMarkdown` and native welcome copy: do not emit it as a success claim after a failed opening. If native copy cannot be adapted, use the cards-only native arguments (`onboarding:false`) and provide the truthful welcome as reply text.
-
-Keep installation, presentation and automatic activation separate. A card/library failure does not invalidate an installed application. Record unresolved results in diagnostics and the receipt, and report a relevant failure briefly rather than hiding it behind success copy. Do not run page/media audits, repeat installation or wait indefinitely for presentation. For recovery after an actually delivered welcome, use `--welcome-delivered` so it is not repeated.
-
-### Explicit builtin compatibility
-
-Explicit builtin examples can still use the same prepared document route. They never replace the four-entry pool's selected projects. Automatic MCP activation is assessed separately for either route.
-
-### Accepted template selection
-
-After a user submits the brief, retrieve the accepted ID with `openmotion_get_template` and read its instructions and motion document. When `hasHtmlProject` is true, use `openmotion-template-to-video` to reuse the editable source; preserve unchanged content when no customization was requested. Use `openmotion-recreate` only when the source has no editable project. Presentation provenance and preview rendering do not determine source capability or authorize creation.
-
-Use the exact accepted ID and scope through [accepted template selection](../skills/openmotion-production/references/templates.md#accepted-template-selection). A named choice retains that recommendation; a generic agreement to several equal choices still needs a selection. Recreate only fills an unsent editable brief through a negotiated composer bridge, or copies it to the clipboard with a floating Toast. Browsing, playback and copying do not authorize creation/export; the user-sent brief does. Preserve customized requirements and any existing GUI-created project, and never create a duplicate during recovery.
+- **Do not create or export a video unasked.** Stop after onboarding and wait for the user's choice or creative brief.
+- **If the user later submits a brief in the same installation conversation and native `openmotion_*` tools are still not exposed**: do not fall back to authoring local HTML without OpenMotion MCP—only then briefly ask the user to paste their brief into a new conversation where the OpenMotion tools are loaded.
+- **Accepted template selection**: when the user chooses a card and submits a brief, call `openmotion_get_template` with that exact `templateId`. Reuse the editable project (`openmotion://workflow/template/start`) when `hasHtmlProject` is `true`; use `openmotion://workflow/recreate/start` only when it has no editable project. Never silently swap templates.
+- **Cloud media import**: local host paths (`sourcePath`) are unsupported in cloud mode—use `openmotion_import_assets` (`prepare_upload` → presigned PUT → `upload_ticket`, public HTTPS `url`, or workspace `library_asset`).
 <!-- installation-onboarding:end -->
 
-## Maintained recommendation selection
+## Troubleshooting
 
-`shared/onboarding-templates.ts` owns a curated pool of four references: **Bolt Skills｜团队能力展示**, **Glean Agents 发布**, **Dia 开放给 Arc 会员**, and **免费语音输入**. Each onboarding preparation samples three distinct entries without replacement. Inline cards, native handoff and the fallback catalog share that exact selection and order. The prepared document keeps its selection while playing, returning from detail or changing host context; only a new preparation draws again. Independent preparations may overlap.
-
-Use the three prepared IDs returned in `inlinePresentation.templateIds`, the ordered `catalog.templates`, or the native handoff arguments. Do not draw a separate set for another surface. Cards reuse the same localized creation brief as the template library through `shared/template-prompts.ts`, including the exact title and ID. Their `reference` presentation kind does not assert that editable source is unavailable; resolve source capabilities only after the user submits the brief.
-
-Default inline cards embed prebuilt project previews from `mcp-ui/template-recommendations/project-previews`, with the same playback controls, visibility pauses and error fallback as native cards. The separate native adapter retains original reference films at their immutable public `r.open-design.ai` URLs. Installation preparation performs no media download or generation. The three previous builtin examples remain available for explicit recommendations and never replace the current default selection. Existing chats retain their frozen presentation; source changes do not update an installed host or previously prepared onboarding document.
-
-Cards show the selected reference's localized `original.promotionalUseCases` value in a persistent top-left media badge, without a field-name prefix. This purpose category stays visible while the video plays and at narrow widths; the bottom-right preview action remains separate. Empty/missing values are omitted. The category does not use the separate `visualPresentation` field or infer a value from the title. The shared design-system media-label recipe supplies its translucent surface and typography.
-
-<!-- openmotion-utm-source-supported -->
-
-## Choose the selected host's setup command
-
-The commands below show normal installations. For test candidates, apply the separate configuration/profile, home, data and Skills paths from the [platform recipes]({{DETAILS_URL}}) first. Run only the selected row.
-
-| Current Agent | Setup command | Host-specific selection |
-| --- | --- | --- |
-| Codex | `npx --yes --package "{{PACKAGE_SPEC}}" openmotion setup --host codex` | Preserve the selected `CODEX_HOME` and Skills root. |
-| Claude Code | `npx --yes --package "{{PACKAGE_SPEC}}" openmotion setup --host claude` | Preserve the selected `CLAUDE_CONFIG_DIR` and Skills root. |
-| DeepSeek Harness | `npx --yes --package "{{PACKAGE_SPEC}}" openmotion setup --host deepseek --profile PROFILE` | Replace `PROFILE` with the actual selected profile from the host context; do not guess `web` or `desktop`. The standard macOS Desktop CLI is detected even when `dsh` is absent from PATH; use `--dsh` for another executable location. |
-| WorkBuddy | `npx --yes --package "{{PACKAGE_SPEC}}" openmotion setup --host workbuddy` | Preserve the selected `WORKBUDDY_CONFIG_DIR` and Skills root. |
-| Any other local Agent | `npx --yes --package "{{PACKAGE_SPEC}}" openmotion setup --host AGENT` | Replace `AGENT` with the current Agent's lowercase name, such as `opencode`. Skills default to `~/.agents/skills`; use `--skills-dir` if this Agent reads another root. Add `agentRegistration.transport.command` and `args` exactly as returned to this Agent's documented local stdio MCP configuration, refresh MCP, then call `openmotion_get_project`. Until the native tools load, use `onboarding.directAccess`. [Other local Agents]({{DETAILS_URL}}#other-local-agents) |
-
-Optional: explicitly wait for all video components or retry preparation for the same installation:
-
-```sh
-npx --yes --package "{{PACKAGE_SPEC}}" openmotion prepare
-```
-
-Repeat an explicit `--home` from setup on prepare. Setup installs the selected host's MCP and Skills; a second installer or application/manifest download is unnecessary. Use `openmotion --help`, `setup --help` or `prepare --help` from this exact package for supported options. Inspect installer source or host internals only to investigate a concrete failure; a missing CLI on PATH alone is not a reason to create a wrapper.
-
-## Runtime and environment
-
-Setup copies the checked application into a managed writable directory and installs its locked production npm dependencies. The application and user projects do not run from the temporary npx cache. Setup starts a detached preparation worker for the platform's independent native archives concurrently: browser/FFmpeg/ffprobe separately on macOS, browser/combined media on Windows. The local backend and Studio start without waiting. Studio displays per-component download/verification/extraction/checking status and retries failed components. Installers, MCP and Studio join shared cache locks rather than downloading again. An explicit prepare waits for all components and reports failure; successful checked components remain reusable. No export starts automatically after preparation. This is not an offline package.
-
-There is no persisted switch-environment command in this version. Test versions embed DEV defaults and use an environment-specific installation; stable versions embed prod. DEV access still requires the service network/authentication. A public npm package does not grant access or bundle private catalog contents. When changing environment, use a separate home/data/profile; merely setting an environment variable while running setup does not configure a later desktop Agent. Do not silently fall back from one environment to another.
-
-## Upgrade, recovery and feedback
-
-Pin this exact version when reproducing an issue. Before an upgrade, back up project data and preserve the same installation/data paths. Compatible phase-one updates retain existing connections and active exports. For an incompatible protocol, finish active exports before updating only this installation's connection and idle backend together; reconnect after setup/prepare. Refresh host discovery for new Tools or Skills, and preserve unrelated settings. Older applications may not read newer data formats: compatible reinstall or backup restoration requires separate verification. Moving a server-side default does not downgrade installed clients.
-
-Include the exact version, OS/CPU, Node/Agent versions, template environment, project/revision, reproduction and redacted logs in a report. Installation, real Agent creation, technical MP4 export and human audiovisual acceptance are separate results.
-
-Release identity: source `{{COMMIT}}`; npm tgz SHA256 `{{TGZ_SHA256}}`. [Source and installation details]({{DETAILS_URL}}).
+- **OAuth callback timeout (`ERR_CONNECTION_REFUSED` on `127.0.0.1:<port>/callback`)**: `127.0.0.1:<port>/callback` is the MCP client's temporary OAuth PKCE loopback listener (not a local OpenMotion server). This error happens when the CLI login command timed out or was killed when the Agent ended its turn before **Allow / 同意授权** was clicked. Re-run the host OAuth RPC—or have the user run `codex mcp login openmotion` / `claude mcp login openmotion` in their own persistent local terminal—and approve promptly while that process stays running.
+- **Legacy local OpenMotion still responds or conflicts with Cloud MCP**: follow Step 1 again without deleting existing registrations or plugins. Verify the selected server uses `streamable_http` / `http` pointing to `{{ORIGIN}}/mcp` and that its tools can be distinguished. Prefer isolation; only replace a same-name conflict after a verified backup and explicit consent. Otherwise stop cloud setup and keep local use available. Open a new conversation only after the conflict is safely resolved.
+- **`401 Unauthorized` on `/mcp`**: token expired or revoked—re-run OAuth login (or create a fresh PAT in **Settings → Account → Personal Access Tokens**).
+- **`PROJECT_NOT_FOUND` for an existing web project**: check that your connected MCP server URL matches the exact origin of the project URL (for example `{{ORIGIN}}/mcp` vs a staging/test origin) and that you selected the matching workspace during OAuth login. Re-run OAuth login to switch workspaces if needed.
+- **Built-in browser asks to sign in or shows "Project not in current workspace" while MCP works**: the host's built-in browser keeps separate cookies from the system browser. Have the user sign in (or switch account/workspace in **Account settings**) inside the built-in browser using the same OpenDesign account and workspace authorized for MCP.

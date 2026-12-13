@@ -2,18 +2,182 @@
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MotionApp, resolveWorkspaceProject } from './MotionApp';
+import { MotionApp } from './MotionApp';
+import { preloadMotionProjectEditor } from './MotionProjectEditor';
+import { resolveWorkspaceProject } from './resolveWorkspaceRoute';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { I18nProvider, translate } from '../i18n/I18n';
 import { trackMotion } from './tracking';
+import { subscribeEntitlementModal } from './entitlementModalBus';
+import { resetAccountSummaryCacheForTest } from './AccountSettings';
 import { preloadAllWorkspacePages } from '../router/lazyPages';
 
+vi.mock('./MotionProjectEditor', () => ({ preloadMotionProjectEditor: vi.fn() }));
 vi.mock('../App', () => ({ StudioApp: ({ resolvedProjectId }: { resolvedProjectId: string }) => <div data-viewer-project={resolvedProjectId} /> }));
 vi.mock('./ArtifactViewer', () => ({ ArtifactViewer: ({ artifact }: { artifact: { projectId: string } }) => <div data-viewer-project={artifact.projectId} /> }));
 vi.mock('./tracking', () => ({ trackMotion: vi.fn() }));
+// Guest renders mount Google One Tap, which now requests its challenge at once; it is covered by googleOneTap.test.tsx.
+vi.mock('./googleOneTap', async importOriginal => ({ ...await importOriginal<typeof import('./googleOneTap')>(), MotionGoogleOneTap: () => null }));
 const id = '11111111-1111-1111-1111-111111111111';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => preloadAllWorkspacePages());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.mocked(preloadMotionProjectEditor).mockClear(); });
+it.each(['/templates', '/?templates=1&embed=1'])('lets a guest open and navigate public templates at %s without an editor failure', async path => {
+  history.replaceState(null, '', path);
+  const items = ['first', 'second'].map(id => ({ id, title: id, kind: 'builtin', tags: [], author: 'OpenMotion', hasHtmlProject: true }));
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url.includes('/template-catalog')) return Response.json({ items, total: items.length, next: null, catalogVersion: 'guest' });
+    return Response.json({ error: 'Sign in required' }, { status: 401 });
+  }));
+  const host = document.createElement('div'); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-template-id="first"] button')!.click());
+    expect(host.querySelector('dialog[open] h2.om-media-detail-title')?.textContent).toBe('first');
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Next template"]')!.click());
+    expect(host.querySelector('dialog[open] h2.om-media-detail-title')?.textContent).toBe('second');
+    if (path === '/templates') expect(location.pathname).toBe('/templates');
+    expect(host.querySelector('.om-recovery-screen, [role="alert"]')).toBeNull();
+    expect(writes.filter(url => /\/preview\/open|\/sessions|\/artifacts/.test(url))).toEqual([]);
+  } finally {
+    act(() => root.unmount()); host.remove(); sessionStorage.clear(); history.replaceState(null, '', '/');
+  }
+});
+
+it.each([
+  ['/create/text-to-image', 'GPT Image', 'Quality'],
+  ['/create/text-to-video', 'Seedance', 'Resolution'],
+  ['/audio/music', 'Eleven Music', 'Duration'],
+  ['/audio/speech', 'Eleven v3', 'Voice'],
+])('shows a public model preview and sign-in action at %s', async (path, model, parameter) => {
+  history.replaceState(null, '', path);
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    requests.push(`${init?.method ?? 'GET'} ${url}`);
+    return Response.json({ error: 'Sign in required' }, { status: 401 });
+  }));
+  const modal = vi.fn();
+  const unsubscribe = subscribeEntitlementModal(modal);
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    const cta = container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!;
+    expect(cta).toBeTruthy();
+    expect(cta.disabled).toBe(false);
+    expect(container.textContent).toContain(model);
+    expect(container.textContent).toContain(parameter);
+    expect(container.textContent).not.toContain('Retry loading models');
+    await act(async () => cta.click());
+    expect(modal).toHaveBeenCalledWith({ mode: 'guest', hookId: 'studio_generate' });
+    if (path.startsWith('/audio/')) {
+      expect(container.querySelector('.om-assets-guest-empty')).not.toBeNull();
+      expect(container.querySelector('.om-sound-track-skeleton')).toBeNull();
+      await act(async () => container.querySelector<HTMLButtonElement>('.om-sound-toolbar-actions button')!.click());
+      expect(modal).toHaveBeenCalledWith({ mode: 'guest', hookId: 'assets_empty' });
+    }
+    expect(requests.some(request => request.includes('POST') && request.includes('/generate'))).toBe(false);
+  } finally {
+    act(() => root.unmount()); unsubscribe(); container.remove(); sessionStorage.clear(); history.replaceState(null, '', '/');
+  }
+});
+
+it.each([['plus', 'free'], ['free', 'plus']] as const)('uses the current %s plan for image generation when an older %s account summary arrives late', async (plan, stalePlan) => {
+  resetAccountSummaryCacheForTest();
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', '/create/text-to-image');
+  const summary = (plan: 'plus' | 'free') => Response.json({
+    authenticated: true, user: { id, planTier: plan }, activeWorkspace: { id },
+    billing: { plan, mediaEntitlement: plan === 'plus' ? 'included' : 'not-included', balanceUsd: 5 },
+  });
+  const old = Promise.withResolvers<Response>();
+  let reads = 0;
+  const submissions = vi.fn();
+  const image = { id: 'opendesign:seedream-5.5', provider: 'opendesign', modelId: 'seedream-5.5', label: 'Seedream 5.5', modality: 'image', mode: 'text-to-image', source: 'live' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const { pathname } = new URL(url, location.origin);
+    if (pathname.endsWith('/account/summary')) return ++reads === 1 ? old.promise : summary(plan);
+    if (pathname.endsWith('/models/catalog')) return Response.json({ models: [image], mode: 'opendesign' });
+    if (pathname.endsWith('/models/status')) return Response.json({ providers: [{ id: 'opendesign', available: true, mediaEntitlement: plan === 'plus' ? 'included' : 'not-included', plan }], routes: { image: image.id } });
+    if (pathname.endsWith('/projects')) return Response.json({ projects: [], sessions: [] });
+    if (pathname.endsWith('/phase1/call')) {
+      const { arguments: args } = JSON.parse(String(init?.body));
+      if (args.action === 'generate') {
+        submissions(args);
+        return Response.json({ job: { ...args, id: 'image-job', state: 'queued', model: image, assets: [], createdAt: 1, updatedAt: 1 } });
+      }
+    }
+    return Response.json({ jobs: [], assets: [] });
+  }));
+  const host = document.createElement('div'); document.body.append(host);
+  const root = createRoot(host);
+  const modal = vi.fn();
+  const unsubscribe = subscribeEntitlementModal(modal);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    expect(reads).toBeGreaterThan(1);
+    const input = host.querySelector<HTMLTextAreaElement>('.om-asset-composer textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Sunrise');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const hasUpgradeGate = () => host.querySelector('.om-entitlement-gate') !== null;
+    expect(hasUpgradeGate()).toBe(plan === 'free');
+    await act(async () => old.resolve(summary(stalePlan)));
+    expect(hasUpgradeGate()).toBe(plan === 'free');
+    const generate = host.querySelector<HTMLButtonElement>('.om-creation-submit-button')!;
+    expect(generate.disabled).toBe(false);
+    await act(async () => generate.click());
+    if (plan === 'plus') {
+      expect(submissions).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: image.id, prompt: 'Sunrise' }));
+      expect(modal).not.toHaveBeenCalled();
+    } else {
+      expect(modal).toHaveBeenCalledExactlyOnceWith({ mode: 'upgrade', hookId: 'studio_free_gate' });
+      expect(submissions).not.toHaveBeenCalled();
+    }
+  } finally {
+    act(() => root.unmount()); host.remove(); unsubscribe(); resetAccountSummaryCacheForTest();
+    setCachedCloudDisklessMode(null); sessionStorage.clear(); history.replaceState(null, '', '/');
+  }
+});
+
+it.each([
+  ['empty public catalog', () => Response.json({ provider: 'opendesign', mode: 'opendesign', defaults: {}, models: [] })],
+  ['public preview catalog', () => Response.json({ provider: 'opendesign', mode: 'opendesign', defaults: {}, models: [{ id: 'opendesign:gpt-image-2.6-flare', provider: 'opendesign', modelId: 'gpt-image-2.6-flare', label: 'GPT Image 2.6 Flare', modality: 'image', source: 'builtin' }] })],
+])('asks a guest to sign in on /settings/models instead of upselling Plus (%s)', async (_name, catalog) => {
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', '/settings/models');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.includes('/models/catalog')) return catalog();
+    if (url.includes('/models/status')) {
+      return Response.json({ providers: [{ id: 'opendesign', label: 'OpenDesign', configured: true, enabled: true, available: false, credentialSource: 'environment' }], routes: {} });
+    }
+    return Response.json({ code: 'UNAUTHORIZED', errorCode: 'auth_required', sessionExpired: false, error: 'Authentication required' }, { status: 401 });
+  }));
+  const modal = vi.fn();
+  const unsubscribe = subscribeEntitlementModal(modal);
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    const main = container.querySelector('.om-settings-main')!;
+    expect(main.querySelector('h1')?.textContent).toBe('Default models');
+    expect(main.querySelector('[data-empty-models="true"]')).toBeNull();
+    expect(main.textContent).not.toContain('Upgrade to Plus');
+    expect(main.querySelector('button[aria-label="Select model"]')).toBeNull();
+    const signIn = [...main.querySelectorAll<HTMLButtonElement>('[data-guest-auth-guide="true"] button')].find(button => button.textContent?.trim() === 'Sign in with OpenDesign');
+    expect(signIn).toBeTruthy();
+    await act(async () => signIn!.click());
+    expect(modal).toHaveBeenCalledWith({ mode: 'guest', hookId: 'settings_signin' });
+  } finally {
+    act(() => root.unmount()); unsubscribe(); container.remove(); sessionStorage.clear(); setCachedCloudDisklessMode(null); history.replaceState(null, '', '/');
+  }
+});
+
 it.each([false, true])('prepares only existing projects while browsing, and creates only the selected template (existing=%s)', async existing => {
   history.replaceState(null, '', '/?templates=1&embed=1');
   sessionStorage.clear();
@@ -51,6 +215,7 @@ it.each([false, true])('prepares only existing projects while browsing, and crea
   const root = createRoot(container);
   try {
     await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    expect(preloadMotionProjectEditor).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector('dialog[aria-label="Template library"]')).not.toBeNull();
     expect(fetcher.mock.calls.some(([url]) => url.includes('/preview/open'))).toBe(existing);
@@ -61,10 +226,14 @@ it.each([false, true])('prepares only existing projects while browsing, and crea
     const open = [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Open and edit'))!;
     await act(async () => open.click());
     expect(posts().map(([url]) => url.split('?')[0])).toEqual([
-      '/design-api/sessions', `/design-api/sessions/${preparedSessionId}/artifacts`, `/motion-api/projects/${preparedId}/open`,
+      '/motion-api/sessions', `/motion-api/sessions/${preparedSessionId}/artifacts`, `/motion-api/projects/${preparedId}/open`,
     ]);
-    expect(JSON.parse(String(posts()[0][1]!.body)).templateId).toBe('product-promo');
-    expect(JSON.parse(String(posts()[1][1]!.body))).toEqual({ templateId: 'product-promo', expectedRevision: 'original-revision', expectedProjectId: existing ? id : 'project' });
+    const sessionBody = JSON.parse(String(posts()[0][1]!.body));
+    expect(sessionBody).toMatchObject({ templateId: 'product-promo', id: expect.any(String) });
+    expect(JSON.parse(String(posts()[1][1]!.body))).toEqual({
+      templateId: 'product-promo', projectType: 'template', requestId: sessionBody.id,
+      expectedRevision: 'original-revision', expectedProjectId: existing ? id : 'project',
+    });
     expect(posts()[2][0]).toBe(`/motion-api/projects/${preparedId}/open${existing ? `?projectId=${id}` : ''}`);
     expect(JSON.parse(String(posts()[2][1]!.body))).toEqual({ expectedRevision: existing ? 'original-revision' : 'new-revision', expectedProjectId: existing ? id : preparedId });
     expect(assign).not.toHaveBeenCalled();
@@ -81,7 +250,55 @@ it('resolves a bookmark without switching another page globally', async () => {
   vi.stubGlobal('fetch', fetcher);
   await resolveWorkspaceProject(id, new AbortController().signal);
   expect(fetcher.mock.calls.map(call => call[0])).toEqual(['/motion-api/projects', `/motion-api/preview/open?projectId=${id}`]);
-  expect(fetcher.mock.calls[1][1]).toEqual({ method: 'POST', signal: expect.any(AbortSignal) });
+  expect(fetcher.mock.calls[1][1]).toEqual({ method: 'POST', signal: expect.any(AbortSignal), priority: 'high' });
+});
+
+it('mounts a cloud bookmark while the independent sidebar catalog is still pending', async () => {
+  const session = '22222222-2222-2222-2222-222222222222';
+  const artifact = { id: '33333333-3333-3333-3333-333333333333', projectId: id, title: 'Film', kind: 'motion-project' };
+  let confirmProject!: (response: Response) => void;
+  const confirmation = new Promise<Response>(resolve => { confirmProject = resolve; });
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.includes('/preview/open')) return confirmation;
+    return new Promise<Response>(() => {});
+  });
+  vi.stubGlobal('fetch', fetcher);
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', '/?project=' + id);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider><MotionApp /></I18nProvider>));
+    expect(preloadMotionProjectEditor).toHaveBeenCalledOnce();
+    const openCall = fetcher.mock.calls.findIndex(([url]) => url.includes('/preview/open'));
+    expect(fetcher.mock.invocationCallOrder[openCall]).toBeLessThan(vi.mocked(preloadMotionProjectEditor).mock.invocationCallOrder[0]);
+    expect(container.querySelector('[data-viewer-project]')).toBeNull();
+    await act(async () => confirmProject(Response.json({ projectId: id, sessionId: session, artifact })));
+    expect(container.querySelector('[data-viewer-project]')?.getAttribute('data-viewer-project')).toBe(id);
+    expect(new URLSearchParams(location.search).get('session')).toBe(session);
+    expect(fetcher.mock.calls.filter(([url]) => url.includes('/preview/open'))).toHaveLength(1);
+    expect(fetcher.mock.calls.some(([url]) => url.includes('/sessions/'))).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+  }
+});
+it('skips speculative editor loading on a template link with a retained project', async () => {
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', '/?templates=1&project=' + id);
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<I18nProvider><MotionApp /></I18nProvider>));
+    expect(preloadMotionProjectEditor).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+  }
 });
 
 it('records an explicit editor visit as Studio after its active project resolves', async () => {
@@ -193,7 +410,7 @@ it('keeps chrome, sidebar search and geometry mounted while replacing only the p
     }
     if ((url.includes('/preview/open') || url.includes('/project/status')) && projectId === second) await opening;
     return Response.json(url.endsWith('/projects') && !init?.method ? catalog
-      : url.includes('/design-api/sessions/') ? catalog.sessions.find(item => url.includes(item.id))
+      : url.includes('/motion-api/sessions/') ? catalog.sessions.find(item => url.includes(item.id))
       : url.includes('/open') && url.includes('/projects/') ? { projectId: new URL(url, location.origin).pathname.split('/').at(-2), revision: 'r' }
       : { projectId, revision: 'r' });
   }));
@@ -247,5 +464,318 @@ it('keeps chrome, sidebar search and geometry mounted while replacing only the p
     expect(row.closest('.om-project-sidebar-row')?.getAttribute('data-active')).toBe('false');
   } finally {
     act(() => root.unmount()); container.remove(); assign.mockRestore(); history.replaceState(null, '', '/');
+  }
+});
+
+it('uses the authorized sidebar activation to mount its target without another preview open', async () => {
+  const other = '22222222-2222-2222-2222-222222222222';
+  const session = '33333333-3333-3333-3333-333333333333';
+  const meta = document.createElement('meta');
+  meta.name = 'openmotion-runtime';
+  meta.content = 'cloud-diskless';
+  meta.dataset.editorOpen = '1';
+  document.head.append(meta);
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', '/?project=' + id);
+  const projects = [{ id, title: 'First' }, { id: other, title: 'Target' }];
+  const result = (projectId: string) => ({
+    projectId, sessionId: session,
+    artifact: { id: projectId, projectId, kind: 'motion-project', title: projectId === id ? 'First' : 'Target' },
+  });
+  const fetcher = vi.fn(async (url: string) => {
+    const { pathname, searchParams } = new URL(url, location.origin);
+    if (pathname === '/motion-api/projects') return Response.json({ activeId: id, projects });
+    if (pathname === '/motion-api/preview/open') return Response.json(result(id));
+    if (pathname === '/motion-api/projects/' + other + '/open') return Response.json(result(other));
+    return Response.json({ projectId: searchParams.get('projectId'), revision: 'revision' });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const el = document.createElement('div');
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () => root.render(<I18nProvider><MotionApp /></I18nProvider>));
+    expect(el.querySelector('[data-viewer-project]')?.getAttribute('data-viewer-project')).toBe(id);
+    fetcher.mockClear();
+    const button = el.querySelector<HTMLButtonElement>('button.motion-session[aria-label="Target"]');
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+    expect(el.querySelector('[data-viewer-project]')?.getAttribute('data-viewer-project')).toBe(other);
+    const urls = fetcher.mock.calls.map(([url]) => url);
+    expect(urls).toContain('/motion-api/projects/' + other + '/open?view=editor&projectId=' + id);
+    expect(urls.some(url => url.includes('/preview/open') || url.includes('/project/status?view=summary&projectId=' + id))).toBe(false);
+    expect(urls).not.toContain('/motion-api/projects');
+  } finally {
+    act(() => root.unmount());
+    el.remove();
+    meta.remove();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it.each([
+  '/brand-kits',
+  '/does-not-exist',
+  '/create/missing',
+  '/studios/unknown',
+  '/?page=unknown',
+])('redirects unknown route %s to /404 without opening the sample editor', async badPath => {
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/projects')) return Response.json({ activeId: id, projects: [{ id, title: 'Sample' }] });
+    if (url.endsWith('/template-catalog')) return Response.json({ items: [], total: 0, next: null, catalogVersion: 'test' });
+    return Response.json({ projectId: id, revision: 'r1' });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', badPath);
+  const historyLengthBefore = history.length;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+
+    expect(location.pathname).toBe('/404');
+    expect(history.length).toBe(historyLengthBefore);
+    expect(preloadMotionProjectEditor).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/preview/open'))).toBe(false);
+    expect(container.querySelector('[data-viewer-project]')).toBeNull();
+    expect(container.querySelector('.motion-loading')).toBeNull();
+    expect(container.querySelector('.om-not-found-code')?.textContent).toBe('404');
+    expect(container.querySelector('.om-not-found-title')?.textContent).toBe('Page not found');
+
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('.om-not-found-actions button')];
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toContain('Back to Explore');
+    await act(async () => buttons[0].click());
+    expect(location.pathname).toBe('/explore');
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it('renders /404 directly with only the Back to Explore action and without loading a project', async () => {
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/projects')) return Response.json({ activeId: id, projects: [{ id, title: 'Sample' }] });
+    return Response.json({ projectId: id, revision: 'r1' });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', '/404');
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+
+    expect(location.pathname).toBe('/404');
+    expect(preloadMotionProjectEditor).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('/preview/open'))).toBe(false);
+    expect(container.querySelector('.motion-loading')).toBeNull();
+    expect(container.querySelector('.om-not-found-code')?.textContent).toBe('404');
+    expect(container.querySelector('.om-not-found-title')?.textContent).toBe('Page not found');
+    expect(container.querySelectorAll('.om-not-found-actions button')).toHaveLength(1);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it('shows the desktop guide on narrow mobile viewports when opening an editor route', async () => {
+  const userAgent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1');
+  const originalWidth = window.innerWidth;
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 });
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/projects')) return Response.json({ activeId: id, projects: [{ id, title: 'Sample' }] });
+    return Response.json({ projectId: id, revision: 'r1' });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', `/editor/${id}`);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><MotionApp /></I18nProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+
+    expect(container.querySelector('.om-mobile-editor-guide-title')?.textContent).toBe('Edit on desktop');
+    expect(container.querySelector('.motion-workspace-content')?.hasAttribute('hidden')).toBe(true);
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('.om-mobile-editor-guide-actions button')];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].textContent).toContain('Copy link');
+    expect(buttons[1].textContent).toContain('Back to Explore');
+
+    await act(async () => buttons[1].click());
+    expect(location.pathname).toBe('/explore');
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth });
+    userAgent.mockRestore();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it.each([
+  { sessionExpired: false, heading: '登录后打开此项目', action: '使用 OpenDesign 登录' },
+  { sessionExpired: true, heading: '重新登录后打开此项目', action: '重新登录' },
+])('shows localized sign-in recovery when opening a cloud project (expired: $sessionExpired)', async ({ sessionExpired, heading, action }) => {
+  window.sessionStorage.clear();
+  const projectUuid = '96d90a40-7393-4041-8aa0-4752f676fadc';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (String(url).includes('/preview/open') || String(url).includes('/projects') || String(url).includes('/project/status') || String(url).includes('/account/summary')) {
+      return Response.json(
+        { error: 'Authentication required', code: 'UNAUTHORIZED', errorCode: 'auth_required', sessionExpired },
+        { status: 401 },
+      );
+    }
+    return Response.json({});
+  }));
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', `/editor/${projectUuid}?source=codex`);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="zh-CN"><MotionApp /></I18nProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+
+    const authGate = container.querySelector('[data-testid="project-auth-required"]');
+    expect(authGate).not.toBeNull();
+    expect(authGate?.querySelector('h1')?.textContent).toBe(heading);
+    expect(authGate?.querySelector('button')?.textContent).toContain(action);
+    expect(container.textContent).not.toContain('无法打开项目');
+    expect(container.textContent).not.toContain('Authentication required');
+    // Must not also pop up a duplicate top AuthRecoveryNotice alert bar for the same 401.
+    expect(container.querySelector('.om-auth-recovery-banner')).toBeNull();
+    expect(container.querySelector('[data-viewer-project]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+    window.sessionStorage.clear();
+  }
+});
+
+it.each([
+  {
+    status: 404,
+    code: 'NOT_FOUND',
+    error: 'Project was not found in this workspace.',
+    heading: '当前工作空间中未找到该项目',
+    action: '账户设置',
+  },
+  {
+    status: 403,
+    code: 'WORKSPACE_FORBIDDEN',
+    error: 'No active workspace membership found.',
+    heading: '你没有权限打开此项目',
+    action: '重试',
+  },
+  {
+    status: 403,
+    code: 'INSUFFICIENT_SCOPE',
+    error: "Missing required scope 'projects:read'",
+    heading: '你没有权限打开此项目',
+    action: '重试',
+  },
+  {
+    status: 403,
+    code: 'FORBIDDEN',
+    error: 'Cross-origin cookie mutation blocked (CSRF Origin check failed)',
+    heading: '无法打开项目',
+    action: '重试',
+  },
+  {
+    status: 500,
+    code: 'INTERNAL_ERROR',
+    error: 'Preview storage could not be reached',
+    heading: '无法打开项目',
+    action: '重试',
+  },
+])('shows localized project-open recovery for HTTP $status $code', async ({ status, code, error, heading, action }) => {
+  const projectUuid = '96d90a40-7393-4041-8aa0-4752f676fadc';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (String(url).includes('/preview/open')) {
+      return Response.json({ error, code }, { status });
+    }
+    if (String(url).endsWith('/projects')) {
+      return Response.json({ activeId: id, projects: [{ id, title: 'Other' }], sessions: [] });
+    }
+    return Response.json({ projectId: id, revision: 'r1' });
+  }));
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', `/editor/${projectUuid}`);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="zh-CN"><MotionApp /></I18nProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+
+    const recovery = container.querySelector('.motion-project-surface .om-recovery-screen');
+    expect(recovery?.querySelector('h1')?.textContent).toBe(heading);
+    expect(recovery?.textContent).toContain(action);
+    expect(container.textContent).not.toContain(error);
+    expect(container.querySelector('[data-viewer-project]')).toBeNull();
+    if (status === 403) {
+      const details = recovery?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+      expect(details).not.toBeNull();
+      act(() => details?.click());
+      expect(recovery?.querySelector('pre')?.textContent).toBe(error);
+    }
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
+  }
+});
+
+it('preserves auth_unavailable recovery banner and retry UI when /preview/open returns 503 AUTH_UNAVAILABLE', async () => {
+  const projectUuid = '96d90a40-7393-4041-8aa0-4752f676fadc';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (String(url).includes('/preview/open')) {
+      return Response.json(
+        { error: 'Temporarily unable to verify login status.', code: 'AUTH_UNAVAILABLE', errorCode: 'auth_unavailable' },
+        { status: 503 },
+      );
+    }
+    if (String(url).endsWith('/projects')) {
+      return Response.json({ activeId: id, projects: [{ id, title: 'Other' }], sessions: [] });
+    }
+    return Response.json({ projectId: id, revision: 'r1' });
+  }));
+  setCachedCloudDisklessMode(true);
+  history.replaceState(null, '', `/editor/${projectUuid}`);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="zh-CN"><MotionApp /></I18nProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+
+    const banner = container.querySelector('.om-auth-recovery-banner[data-kind="auth_unavailable"]');
+    expect(banner).not.toBeNull();
+    const unavailable = container.querySelector('[data-testid="project-auth-unavailable"]');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable?.textContent).toContain('暂时无法验证登录状态');
+    expect(container.textContent).not.toContain('无法打开项目');
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    history.replaceState(null, '', '/');
+    setCachedCloudDisklessMode(null);
   }
 });

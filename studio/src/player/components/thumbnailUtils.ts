@@ -1,6 +1,8 @@
 import { decodedUrlPath } from "@hyperframes/parsers";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { MAX_VISIBLE_THUMBNAIL_FRAMES } from "../lib/timelineViewportBudgets";
+import { isolatedPreviewOrigin } from "../lib/previewOrigin";
+import { canonicalProjectPreviewUrl } from "../lib/previewMediaUrl";
 
 export interface ThumbnailStripLayout {
   /** Width of a single tile, in CSS px. */
@@ -120,7 +122,9 @@ export function encodePreviewPath(relativePath: string): string {
  * (parent) document. Composition-relative paths (e.g. "assets/image.png") are
  * routed through the project preview endpoint with each segment encoded.
  *
- * External http(s), `data:`, and `blob:` URLs pass through untouched. A
+ * External http(s), `data:`, and `blob:` URLs pass through untouched, except
+ * an isolated preview asset lease for this project, which the parent Studio
+ * reads through its own authenticated project API. A
  * same-origin absolute URL outside the project preview endpoint is the browser's
  * resolved form of a root-relative authored path, so route it back through the
  * active project instead of accidentally fetching the Studio shell.
@@ -142,13 +146,27 @@ export function resolveMediaPreviewUrl(
     } catch {
       return src;
     }
-    if (!studioOrigin || parsed.origin !== studioOrigin) return src;
+    if (!studioOrigin) return src;
+    if (parsed.origin !== studioOrigin &&
+      (parsed.origin !== isolatedPreviewOrigin() || parsed.username || parsed.password)) return src;
     const previewPath = new URL(buildProjectApiPath(projectId, `/preview/`), studioOrigin).pathname;
+    if (parsed.origin !== studioOrigin) {
+      // A source discovered outside the accepted preview-manifest message can
+      // still carry its isolated asset-lease URL. Do not fetch it across the
+      // preview boundary; the Studio already has its own project session.
+      return canonicalProjectPreviewUrl(parsed, previewPath, studioOrigin, true) ?? src;
+    }
     if (parsed.pathname.startsWith(previewPath)) return src;
     if (parsed.pathname.startsWith("/api/")) return src;
     try {
-      relativePath = parsed.pathname
-        .replace(/^\/+/, "")
+      const rawPath = parsed.pathname.replace(/^\/+/, "");
+      const encodedProjectId = encodeURIComponent(projectId);
+      const strippedEditorPath = rawPath.startsWith(`editor/${encodedProjectId}/`)
+        ? rawPath.slice(`editor/${encodedProjectId}/`.length)
+        : rawPath.startsWith("editor/")
+          ? rawPath.slice("editor/".length)
+          : rawPath;
+      relativePath = strippedEditorPath
         .split("/")
         .map(decodeURIComponent)
         .join("/");
@@ -162,4 +180,22 @@ export function resolveMediaPreviewUrl(
     projectId,
     `/preview/${encodePreviewPath(relativePath.replace(/^\/+/, ""))}${suffix}`,
   );
+}
+
+/**
+ * Resolve a timeline media src when `projectId` may still be unset.
+ * Bare project-relative paths (e.g. "assets/soundtrack.m4a") cannot be fetched
+ * safely without a project context — on `/editor/<id>` routes the browser would
+ * resolve them to `/editor/...` (404) — so return null until a project is active.
+ */
+export function resolveProjectMediaUrl(
+  src: string | undefined,
+  projectId: string | null,
+  studioOrigin?: string,
+): string | null {
+  if (!src) return null;
+  if (projectId) {
+    return resolveMediaPreviewUrl(authoredSrcPath(src), projectId, studioOrigin);
+  }
+  return /^(?:https?:|data:|blob:|\/)/i.test(src) ? src : null;
 }

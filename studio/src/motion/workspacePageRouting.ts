@@ -1,8 +1,8 @@
 import { findTemplateCollection, type TemplateCollection } from './templateCollections';
 import { skillCategories, type SkillCategory } from './skillCategories';
-import { blackFridaySkillIds } from '../../../shared/black-friday-collection';
+import { blackFridaySkillIds } from '../../../shared/black-friday-skills';
 import { isDesignScenario, type DesignScenarioId } from '../../../shared/design-project';
-import { editorProjectIdFromPath, isSpaRoutePath, spaPathnameToSearch } from '../../../shared/spa-routes';
+import { editorProjectIdFromPath, isNotFoundSpaPath, isSpaRoutePath, spaPathnameToSearch } from '../../../shared/spa-routes';
 import { workspacePageName } from '../../../shared/workspace-url';
 import { isValidProjectId, parseProjectIdFromHash } from '../utils/projectRouting';
 import { mcpClients, type McpClient } from './mcpClients';
@@ -14,10 +14,13 @@ import { findScenario, findScenarioStep, scenarioCategories, type ScenarioCatego
 
 const scenarioRunUuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-/** Query or semantic Design Studio image URLs parsed for compatibility and rewritten to `/create/:scene`. */
+/** Legacy image URLs parsed for compatibility and rewritten to `/create/:scene`. */
 export function isLegacyWorkspaceHref(search: string, page: WorkspacePage, pathname = '') {
   const effectiveSearch = pathname && pathname !== '/' ? spaPathnameToSearch(pathname, search) : search;
-  return new URLSearchParams(effectiveSearch).get('page') === 'design' && Boolean(page.studio?.landing);
+  const query = new URLSearchParams(effectiveSearch);
+  const pageName = query.get('page');
+  return Boolean(page.studio?.landing)
+    && (pageName === 'design' || (pageName === 'create' && query.get('scene') === 'character'));
 }
 
 /** Canonical application pages live in semantic pathnames; `#project/<id>` remains owned by the editor. */
@@ -28,13 +31,51 @@ export { findTemplateCollection, type TemplateCollection } from './templateColle
 export const defaultDesignScene = 'prototype';
 export type DesignSceneTarget = DesignScenarioId | 'projects';
 export type ScenarioWorkspaceMode = 'manual' | 'agent';
-export type WorkspacePage = ExploreFilters & { motion: boolean; cinemaLanding?: true; cinemaTemplate?: string | null; designScene?: DesignSceneTarget | null; designProject?: string | null; soundTab?: SoundTabId | null; specialty: TechniqueStudio | null; assetId: string | null; assetVersion: string | null; explore: boolean; scenarioHub: boolean; scenarioCategory: ScenarioCategory | null; scenario: ScenarioId | null; scenarioRun: string | null; scenarioStep: string | null; scenarioMode: ScenarioWorkspaceMode | null; studio: StudioDestination | null; settings: SettingsSection | null; assets: boolean; skills: boolean; skillCategory: SkillCategory | null; skill: string | null; templates: boolean; templateCollection: TemplateCollection | null; modelOverview: string | null; modelHub: string | null; creators: boolean; creator: string | null; mcpInSettings: boolean; mcpExample?: string | null; client: McpClient; setup: 'agent' | 'manual'; provider: string | null; template: string | null; brandKit: string | null };
+export type WorkspacePage = ExploreFilters & { notFound: boolean; superAgent: boolean; motion: boolean; cinemaLanding?: true; cinemaTemplate?: string | null; designScene?: DesignSceneTarget | null; designProject?: string | null; soundTab?: SoundTabId | null; specialty: TechniqueStudio | null; assetId: string | null; assetVersion: string | null; explore: boolean; scenarioHub: boolean; scenarioCategory: ScenarioCategory | null; scenario: ScenarioId | null; scenarioRun: string | null; scenarioStep: string | null; scenarioMode: ScenarioWorkspaceMode | null; studio: StudioDestination | null; settings: SettingsSection | null; assets: boolean; skills: boolean; skillCategory: SkillCategory | null; skill: string | null; templates: boolean; templateCollection: TemplateCollection | null; templateIndustry?: string; modelOverview: string | null; modelHub: string | null; creators: boolean; creator: string | null; mcpInSettings: boolean; mcpExample?: string | null; client: McpClient; setup: 'agent' | 'manual'; provider: string | null; template: string | null; brandKit: string | null };
 
 export function changesWorkspaceDestination(patch: Partial<WorkspacePage>): boolean {
-  return ['explore', 'motion', 'cinemaLanding', 'designScene', 'scenario', 'scenarioHub', 'studio', 'modelOverview', 'modelHub', 'specialty', 'assets', 'skills', 'settings'].some(key => key in patch);
+  return ['notFound', 'superAgent', 'explore', 'motion', 'cinemaLanding', 'designScene', 'scenario', 'scenarioHub', 'studio', 'modelOverview', 'modelHub', 'specialty', 'assets', 'skills', 'settings'].some(key => key in patch);
 }
 
 export function readWorkspacePage(search: string, hash = '', pathname = ''): WorkspacePage {
+  if (isNotFoundSpaPath(pathname, search, hash)) {
+    return {
+      notFound: true,
+      superAgent: false,
+      motion: false,
+      modelOverview: null,
+      modelHub: null,
+      creators: false,
+      creator: null,
+      specialty: null,
+      community: null,
+      medium: null,
+      assetId: null,
+      assetVersion: null,
+      explore: false,
+      scenarioHub: false,
+      scenarioCategory: null,
+      scenario: null,
+      scenarioRun: null,
+      scenarioStep: null,
+      scenarioMode: null,
+      studio: null,
+      settings: null,
+      brandKit: null,
+      assets: false,
+      skills: false,
+      skillCategory: null,
+      skill: null,
+      templates: false,
+      templateCollection: null,
+      mcpInSettings: false,
+      mcpExample: null,
+      client: 'codex',
+      setup: 'agent',
+      provider: null,
+      template: null,
+    };
+  }
   const effectiveSearch = pathname && pathname !== '/' ? spaPathnameToSearch(pathname, search) : search;
   const query = new URLSearchParams(effectiveSearch), page = workspacePageName(query, hash), section = query.get('section');
   const settings = page === 'brand-kit' ? 'brand-kit' : page === 'mcp' ? 'mcp' : page === 'settings'
@@ -65,10 +106,11 @@ export function readWorkspacePage(search: string, hash = '', pathname = ''): Wor
   const studioKind = collection?.scenes.some(id => id === sceneId) ? collection
     : isDesignHtmlScene || cinemaLanding ? undefined : findMediaStudio(isAudioTab ? 'sound' : page);
   // Bookmarked Design Studio image links open the unified Image editor; HTML design scenarios keep their own page.
+  const requestedLanding = findLandingScene(sceneId);
   const legacyDesignImage = page === 'design' && !isDesignHtmlScene
-    ? findMediaStudio('design')!.scenes.map(id => findLandingScene(id)!).find(scene => scene.id === sceneId) ?? findLandingScene('text-to-image')
+    ? requestedLanding?.modality === 'image' ? requestedLanding : findLandingScene('text-to-image')
     : undefined;
-  const landing = page === 'create' ? findLandingScene(sceneId) : legacyDesignImage;
+  const landing = page === 'create' ? requestedLanding : legacyDesignImage;
   const home = Boolean(!landing && !isAudioTab && studioKind && hasStudioHome(studioKind) && query.get('home') === '1');
   const studio = landing ? sceneDestination(landing, null, model)
     : studioKind ? { ...studioDestination(studioKind, extendedSoundTab?.backingScene ?? sceneId, model), ...(home ? { home: true as const } : {}), ...(isAudioTab ? { mediaTab: true as const } : {}) } : null;
@@ -79,13 +121,14 @@ export function readWorkspacePage(search: string, hash = '', pathname = ''): Wor
   const templates = query.get('templates') === '1';
   const creators = templates && query.get('view') === 'creators';
   const templateCollection = templates && !creators ? findTemplateCollection(query.get('collection')) : null;
+  const templateIndustry = templateCollection?.startsWith('purpose:') && query.get('industry')?.trim();
   const selectedSkill = templateCollection === 'black-friday' ? blackFridaySkillIds.find(id => id === skill) ?? null
     : page === 'skills' || collection?.techniques.some(id => id === skill) || (landing && isStudioTechnique(skill)) ? skill : null;
-  return { motion: page === 'motion', ...(cinemaLanding && { cinemaLanding: true }), ...(cinemaTemplate && { cinemaTemplate }),
+  return { notFound: false, superAgent: page === 'agent', motion: page === 'motion', ...(cinemaLanding && { cinemaLanding: true }), ...(cinemaTemplate && { cinemaTemplate }),
     ...(designScene ? { designScene } : {}), ...(designProject ? { designProject } : {}), ...(extendedSoundTab ? { soundTab: extendedSoundTab.id } : {}),
     modelOverview: page === 'model' ? model : null, modelHub: page === 'model-hub' ? query.get('hub') || null : null, creators, creator: creators ? query.get('creator')?.trim() || null : null, specialty, community, medium, assetId: page === 'assets' ? query.get('asset') || null : null,
     assetVersion: page === 'assets' && query.get('asset') ? query.get('version') || null : null, explore: page === 'explore', scenarioHub, scenarioCategory, scenario, scenarioRun, scenarioStep, scenarioMode, studio, settings, brandKit: settings === 'brand-kit' ? query.get('kit') || null : null, assets: page === 'assets', skills: page === 'skills', skillCategory: page === 'skills' ? skillCategories.find(value => value === (query.get('category') ?? query.get('skillCategory'))) ?? null : null, skill: selectedSkill, templates, templateCollection,
-    mcpInSettings: page === 'settings' && settings === 'mcp',
+    ...(templateIndustry && { templateIndustry }), mcpInSettings: page === 'settings' && settings === 'mcp',
     mcpExample: settings === 'mcp' ? query.get('example') : null,
     client: mcpClients.find(value => value.id === query.get('host'))?.id ?? 'codex',
     setup: query.get('setup') === 'manual' ? 'manual' : 'agent',
@@ -104,6 +147,7 @@ export function workspacePageHref(href: string, patch: Partial<WorkspacePage>): 
     isSpaRoute ? spaPathnameToSearch(originalPathname, url.search) : url.search,
   ).get('page');
   if (isSpaRoute) url.pathname = '/';
+  if (current.templates || page.templates) url.searchParams.delete('industry');
   for (const key of ['page', 'home', 'section', 'templates', 'host', 'setup', 'provider', 'template', 'skill', 'skillCategory', 'kit', 'community', 'medium', 'collection', 'hub', 'designProject', 'cinemaTemplate', 'scenario', 'run', 'step', 'mode', 'category']) url.searchParams.delete(key);
   if (current.settings === 'mcp' || page.settings === 'mcp') url.searchParams.delete('example');
   if (currentSearchPage === 'api') url.searchParams.delete('tool');
@@ -115,6 +159,8 @@ export function workspacePageHref(href: string, patch: Partial<WorkspacePage>): 
   }
   // A primary destination replaces its peers. Overlay and detail patches retain their parent.
   if (changesWorkspaceDestination(patch)) {
+    page.notFound = Boolean(patch.notFound);
+    page.superAgent = Boolean(patch.superAgent);
     page.motion = Boolean(patch.motion);
     page.cinemaLanding = patch.cinemaLanding;
     page.cinemaTemplate = patch.cinemaTemplate ?? null;
@@ -142,7 +188,11 @@ export function workspacePageHref(href: string, patch: Partial<WorkspacePage>): 
   if (current.specialty?.id === 'game' && page.specialty?.id !== 'game') url.searchParams.delete('game');
   const inSettings = Boolean(page.settings) && page.settings !== 'brand-kit' && (page.settings !== 'mcp' || page.mcpInSettings);
   if (!inSettings) url.searchParams.delete('entry_from');
-  if (page.explore) {
+  if (page.notFound) {
+    url.pathname = '/404';
+  } else if (page.superAgent) {
+    url.pathname = '/agent';
+  } else if (page.explore) {
     url.pathname = '/explore';
   } else if (page.motion) {
     url.pathname = '/motion';
@@ -211,6 +261,8 @@ export function workspacePageHref(href: string, patch: Partial<WorkspacePage>): 
   } else if (page.settings) {
     url.pathname = `/settings/${encodeURIComponent(page.settings)}`;
     if (page.settings === 'providers' && page.provider) url.searchParams.set('provider', page.provider);
+  } else if (page.templates && /^\/templates\/?$/.test(originalPathname)) {
+    url.pathname = '/templates';
   } else if (retainedProject) {
     const encodedProject = encodeURIComponent(retainedProject);
     url.pathname = `/editor/${encodedProject}`;
@@ -227,12 +279,13 @@ export function workspacePageHref(href: string, patch: Partial<WorkspacePage>): 
     if (page.medium) url.searchParams.set('medium', page.medium);
   }
   if (page.templates) {
-    url.searchParams.set('templates', '1');
+    if (url.pathname !== '/templates') url.searchParams.set('templates', '1');
     if (page.creators) {
       url.searchParams.set('view', 'creators');
       if (page.creator) url.searchParams.set('creator', page.creator);
     } else if (page.templateCollection) {
       url.searchParams.set('collection', page.templateCollection);
+      if (page.templateIndustry && page.templateCollection.startsWith('purpose:')) url.searchParams.set('industry', page.templateIndustry);
       if (page.templateCollection === 'black-friday' && page.skill) url.searchParams.set('skill', page.skill);
     }
   }

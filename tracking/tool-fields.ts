@@ -1,6 +1,9 @@
 const legacyAssetActions = ['list', 'get', 'import', 'update', 'generate', 'jobs', 'status', 'cancel', 'retry_save', 'resume', 'import_to_project'] as const;
 export const assetActions = [...legacyAssetActions, 'read', 'brand_kit', 'transcript', 'scenario'] as const;
 const actionSets = {
+  opendesign_catalog: ['list', 'search', 'get'],
+  openmotion_game_catalog: ['list_templates', 'get_template', 'list_kits', 'get_kit', 'list', 'get'],
+  openmotion_game_asset_search: ['search'],
   openmotion_game_trailer: ['start', 'status'],
   openmotion_assets_use: assetActions,
   openmotion_assets: legacyAssetActions,
@@ -15,16 +18,66 @@ const actionSets = {
   openmotion_design_comments: ['list', 'create', 'update', 'delete'],
 } as const;
 const targets = ['project', 'templates', 'providers'] as const;
-export const toolDimensions = { action: [...new Set(Object.values(actionSets).flat())], target: targets } as const;
+const catalogKinds = ['templates', 'kits', 'models_2d', 'models_3d', 'workflows'] as const;
+const callerSurfaces = ['external_mcp', 'studio_super_agent', 'studio_asset_chat', 'studio_ui'] as const;
+const boundedCodePattern = /^[A-Za-z0-9_.-]{1,128}$/;
+const boundedSlugPattern = /^(?=.{1,64}$)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
+export const toolDimensions = {
+  action: [...new Set(Object.values(actionSets).flat())],
+  target: targets,
+  catalog_kind: catalogKinds,
+  studio_id: 'slug' as const,
+  game_id: 'code' as const,
+  caller_surface: callerSurfaces,
+} as const;
 
 export function toolInputFields(tool: string, input: unknown) {
-  const args = input && typeof input === 'object' && !Array.isArray(input) ? input as { action?: unknown; target?: unknown } : {};
+  const args = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as { action?: unknown; target?: unknown; kind?: unknown; studio?: unknown; id?: unknown; gameId?: unknown; templateId?: unknown; kitId?: unknown }
+    : {};
   const actions: readonly typeof toolDimensions.action[number][] = Object.hasOwn(actionSets, tool) ? actionSets[tool as keyof typeof actionSets] : [];
-  const defaultAction = tool === 'openmotion_export_request' ? 'request' : tool === 'openmotion_open_preview' ? 'open' : undefined;
+  const defaultAction = tool === 'openmotion_export_request'
+    ? 'request'
+    : tool === 'openmotion_open_preview'
+      ? 'open'
+      : tool === 'openmotion_game_asset_search'
+        ? 'search'
+        : tool === 'openmotion_game_catalog'
+          ? (args.id !== undefined ? 'get_template' : args.kitId !== undefined ? 'get_kit' : 'list_templates')
+          : undefined;
   const action = actions.find(value => value === (args.action === undefined ? defaultAction : args.action));
   const target = tool === 'openmotion_open_preview'
     ? targets.find(value => value === (args.target === undefined ? 'project' : args.target)) : undefined;
-  return { ...(action ? { action } : {}), ...(target ? { target } : {}) };
+  const catalog_kind = tool === 'opendesign_catalog'
+    ? catalogKinds.find(value => value === args.kind)
+    : undefined;
+  const isGameTool = tool === 'opendesign_catalog'
+    || tool.startsWith('openmotion_game_')
+    || tool.startsWith('motion_game_');
+  const rawStudio = typeof args.studio === 'string' ? args.studio.trim().toLowerCase() : '';
+  const studio_id = rawStudio && boundedSlugPattern.test(rawStudio)
+    ? rawStudio
+    : isGameTool
+      ? 'game'
+      : undefined;
+  const rawGameId = isGameTool
+    ? (typeof args.gameId === 'string'
+      ? args.gameId
+      : typeof args.templateId === 'string'
+        ? args.templateId
+        : (tool === 'openmotion_game_catalog' || (tool === 'opendesign_catalog' && (args.kind === 'templates' || args.kind === undefined))) && typeof args.id === 'string'
+          ? args.id
+          : '')
+    : '';
+  const trimmedGameId = rawGameId.trim();
+  const game_id = trimmedGameId && boundedCodePattern.test(trimmedGameId) ? trimmedGameId : undefined;
+  return {
+    ...(action ? { action } : {}),
+    ...(target ? { target } : {}),
+    ...(catalog_kind ? { catalog_kind } : {}),
+    ...(studio_id ? { studio_id } : {}),
+    ...(game_id ? { game_id } : {}),
+  };
 }
 
 export const validationRules = ['missing', 'invalid_type', 'invalid_enum', 'invalid_format', 'out_of_range', 'unknown_field', 'invalid_combination'] as const;
@@ -143,6 +196,20 @@ export function assetImportError(error: unknown) {
 }
 
 export const exportFailureStages = ['queued', 'lint', 'render', 'output', 'verification', 'finalize', 'unknown'] as const;
+export const webLoginStages = ['authorization_start', 'provider_discovery', 'token_exchange', 'identity_verification', 'workspace_access', 'session_creation'] as const;
+export type WebLoginStage = (typeof webLoginStages)[number];
+export const verificationCheckNames = [
+  'file', 'probe', 'mp4-container', 'video-stream', 'dimensions', 'frame-rate', 'audio', 'duration',
+  'decode-and-seek', 'full-decode', 'decoded-duration', 'seek-first', 'seek-middle', 'seek-last', 'unchanged-file',
+] as const;
+export type VerificationCheckName = typeof verificationCheckNames[number];
+export const verifyFailureReasons = [
+  'timeout', 'tool_unavailable', 'process_error', 'decoder_error', 'no_frames',
+  'expectation_mismatch', 'missing_audio', 'unexpected_audio', 'audio_codec', 'io_error',
+] as const;
+export type VerifyFailureReason = typeof verifyFailureReasons[number];
+
+export const renderFailureReasons = ['browser_start', 'local_port_denied', 'encoder', 'screenshot_timeout', 'socket_buffer_exhausted', 'memory_exhausted', 'browser_protocol_timeout', 'transient_browser_error', 'page_error', 'zero_duration', 'disk_full', 'file_limit', 'unclassified'] as const;
 export const exportFailureCodes = ['EXPORT_LINT_FAILED', 'EXPORT_RENDER_FAILED', 'EXPORT_RENDER_TIMEOUT',
   'EXPORT_OUTPUT_MISSING', 'EXPORT_OUTPUT_INVALID', 'EXPORT_VERIFICATION_FAILED', 'EXPORT_VERIFICATION_BLOCKED',
   'EXPORT_FINALIZE_FAILED', 'EXPORT_DEADLINE_EXCEEDED', 'EXPORT_WORKER_INTERRUPTED', 'EXPORT_FAILED'] as const;

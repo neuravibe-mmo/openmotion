@@ -15,7 +15,7 @@ export const languages = [
 export type Locale = typeof languages[number]['locale'];
 export type NonEnglishLocale = Exclude<Locale, 'en'>;
 export type MessageValues = Record<string, string | number>;
-export type Translate = (message: string, values?: MessageValues) => string;
+export type Translate = (message: string, values?: MessageValues, context?: string) => string;
 export type Message = string | Partial<Record<Intl.LDMLPluralRule, string>>;
 
 export const NON_ENGLISH_LOCALES: readonly NonEnglishLocale[] = [
@@ -45,7 +45,10 @@ export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
   { kind: 'multi-locale-json', path: 'studio/src/i18n/template-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/template-search-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/settings-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/auth-recovery-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/mcp-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/mcp-tools-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/mcp-migration-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/assets-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/skills-ui.json' },
   { kind: 'per-locale-dir', dir: 'studio/src/i18n/skill-library' },
@@ -58,13 +61,18 @@ export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
   { kind: 'multi-locale-json', path: 'studio/src/i18n/canvas-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/fullscreen-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/timeline-hover-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/editor-loading-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/mobile-editor-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/model-hub-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/design-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/design-editor-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/sound-studio-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/audio-nav-menu-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/game-studio-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/opengame-stage1-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/campaign-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/cutover-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/entitlement-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/scenario-ui.json' },
   { kind: 'multi-locale-json', path: 'shared/scenario-media-titles.json' },
 ];

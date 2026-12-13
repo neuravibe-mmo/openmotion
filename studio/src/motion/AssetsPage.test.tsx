@@ -2,22 +2,30 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { imageFeaturePrompt } from '../../../shared/image-features';
+import { videoFeaturePrompt } from '../../../shared/video-features';
 import { AssetsPage } from './AssetsPage';
 import type { AssetDraft } from './AssetComposer';
 import { assetRequest, uploadLibraryAsset } from './assetClient';
 import { AssetUploadError } from './assetUploadError';
-import type { LibraryAsset } from '../../../shared/asset-library';
+import { assetMediaUrl, type LibraryAsset } from '../../../shared/asset-library';
+import { resetVideoFrameThumbnailLoaderForTests } from '../components/ui/videoFrameThumbnailLoader';
 import type { GameCard } from '../../../shared/game-contract';
 import { gameApi } from './game/gameCatalog';
 
-vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: (text: string, values?: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match)), formatDate: () => 'Nov 15' }) }));
+vi.mock('../i18n/I18n', () => ({ useI18n: () => ({ t: (text: string, values?: Record<string, string | number>) => text.replace(/\{(\w+)\}/g, (match, key) => String(values?.[key] ?? match)), formatDate: () => 'Nov 15', formatNumber: (value: number) => value.toLocaleString() }) }));
 vi.mock('./ResizablePane', () => ({ ResizablePane: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 let lastComposerOnCreated: ((job: import('../../../shared/gateway').GenerationJob) => void) | undefined;
 let lastShowCurrentJob: boolean | undefined;
 let lastComposerOnUploadFiles: ((files: File[]) => void) | undefined;
 let lastComposerUploadingReferences: boolean | undefined;
-vi.mock('./AssetComposer', () => ({ AssetComposer: ({ draft, onReference, onUploadFiles, uploadingReferences, onCreated, showCurrentJob }: { draft: AssetDraft; onReference: () => void; onUploadFiles?: (files: File[]) => void; uploadingReferences?: boolean; onCreated: (job: import('../../../shared/gateway').GenerationJob) => void; showCurrentJob?: boolean }) => { lastComposerOnCreated = onCreated; lastShowCurrentJob = showCurrentJob; lastComposerOnUploadFiles = onUploadFiles; lastComposerUploadingReferences = uploadingReferences; return <><input aria-label="Creation draft" data-reference-count={draft.references.length} /><button onClick={onReference}>References</button></>; } }));
-vi.mock('./AssetTaskHistory', () => ({ AssetTaskMenu: () => null }));
+let lastComposerPromptAppliedToken: number | undefined;
+let lastComposerSetDraft: ((next: AssetDraft | ((current: AssetDraft) => AssetDraft)) => void) | undefined;
+let lastComposerOnClose: (() => void) | undefined;
+let lastTaskMenuOnSelect: ((task: import('./assetTasks').AssetTask) => void) | undefined;
+let lastTaskMenuTasks: import('./assetTasks').AssetTask[] = [];
+vi.mock('./AssetComposer', () => ({ AssetComposer: ({ draft, setDraft, promptAppliedToken, onReference, onUploadFiles, uploadingReferences, onCreated, onClose, showCurrentJob }: { draft: AssetDraft; setDraft: (next: AssetDraft | ((current: AssetDraft) => AssetDraft)) => void; promptAppliedToken?: number; onReference: () => void; onUploadFiles?: (files: File[]) => void; uploadingReferences?: boolean; onCreated: (job: import('../../../shared/gateway').GenerationJob) => void; onClose: () => void; showCurrentJob?: boolean }) => { lastComposerOnCreated = onCreated; lastComposerOnClose = onClose; lastShowCurrentJob = showCurrentJob; lastComposerOnUploadFiles = onUploadFiles; lastComposerUploadingReferences = uploadingReferences; lastComposerPromptAppliedToken = promptAppliedToken; lastComposerSetDraft = setDraft; return <><input aria-label="Creation draft" data-reference-count={draft.references.length} data-prompt={draft.prompt} data-prompt-applied-token={promptAppliedToken ?? 0} /><button onClick={onReference}>References</button></>; } }));
+vi.mock('./AssetTaskHistory', () => ({ AssetTaskMenu: ({ tasks, onSelect }: { tasks: import('./assetTasks').AssetTask[]; onSelect: (task: import('./assetTasks').AssetTask) => void }) => { lastTaskMenuTasks = tasks; lastTaskMenuOnSelect = onSelect; return null; } }));
 vi.mock('./assetClient', () => ({ assetRequest: vi.fn(), uploadLibraryAsset: vi.fn() }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: async () => ({ conversations: [] }) }));
 vi.mock('./game/gameCatalog', async importOriginal => {
@@ -44,6 +52,7 @@ let pendingRead: ReturnType<typeof deferred<{ asset: LibraryAsset }>> | undefine
 let pendingList: ReturnType<typeof deferred<{ assets: LibraryAsset[]; total: number; nextOffset: null }>> | undefined;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(() => {
+  resetVideoFrameThumbnailLoaderForTests();
   vi.useFakeTimers(); vi.clearAllMocks(); pendingWrite = undefined; pendingRead = undefined; pendingList = undefined;
   records = new Map(['A', 'B'].map(id => [id, fixture(id)]));
   vi.mocked(assetRequest).mockImplementation(async args => {
@@ -229,7 +238,7 @@ it('extracts a gallery video cover from the current immutable version using the 
 
   await render();
   expect(videos).toHaveLength(1);
-  expect(videos[0].getAttribute('src')).toBe('/motion-api/assets/video/versions/video-v1/file');
+  expect(videos[0].getAttribute('src')).toBe('/motion-api/assets/video/versions/video-v1/file?frame=1');
   await act(async () => videos[0].dispatchEvent(new Event('loadedmetadata')));
   expect(videos[0].currentTime).toBe(2);
   await act(async () => videos[0].dispatchEvent(new Event('seeked')));
@@ -561,7 +570,7 @@ it('hands the selected still version to the Cinema first-frame draft', async () 
 it('prepares a first-frame draft from a guide and an uploaded image without submitting it', async () => {
   const { findMediaStudio } = await import('../../../shared/studio-catalog');
   const { studioDestination } = await import('./creativeStudios');
-  const { skillPreviewSnapshot } = await import('./skillCatalog');
+  const { archivedSkillCover } = await import('./skillCoverMedia');
   const fetchPreview = vi.fn(async () => new Response('sample', { headers: { 'Content-Type': 'application/octet-stream' } }));
   vi.stubGlobal('fetch', fetchPreview);
   const remember = vi.fn();
@@ -571,8 +580,8 @@ it('prepares a first-frame draft from a guide and an uploaded image without subm
   expect(container.querySelector('.om-scene-guide')).toBeTruthy();
   expect(fetchPreview).not.toHaveBeenCalled();
   await click('Play');
-  expect(fetchPreview).toHaveBeenCalledWith(skillPreviewSnapshot + 'light-shadow-product.mp4', expect.anything());
-  expect(container.querySelector('.om-scene-example-media video')?.getAttribute('src')).toMatch(/^blob:/);
+  expect(fetchPreview).not.toHaveBeenCalled();
+  expect(container.querySelector('.om-scene-example-media video')?.getAttribute('src')).toBe(archivedSkillCover('light-shadow-product').video);
   await click('Use this example');
   expect(remember.mock.lastCall?.[0].prompt).toMatch(/supplied frame/);
   const file = new File(['data'], 'still.png', { type: 'image/png' });
@@ -746,6 +755,8 @@ it('transitions completed placeholders in place without duplicating assets and l
   const baseImpl = vi.mocked(assetRequest).getMockImplementation()!;
   vi.mocked(assetRequest).mockImplementation(async args => {
     if (args.action === 'jobs') return { jobs: structuredClone(polledJobs) };
+    if (args.action === 'list' && args.query) return { assets: [], total: 0, nextOffset: null };
+    if (args.action === 'list' && args.sort === 'oldest') return { assets: [records.get('B'), records.get('A')], total: 2, nextOffset: null };
     return baseImpl(args);
   });
   await act(async () => root.render(<AssetsPage active studio={studio} />)); await flush();
@@ -776,11 +787,210 @@ it('transitions completed placeholders in place without duplicating assets and l
   await act(async () => { vi.advanceTimersByTime(10); }); await flush();
   expect(container.querySelectorAll('.om-placeholder-stage')).toHaveLength(1);
   expect(container.querySelectorAll('[aria-label="Picture A"]')).toHaveLength(1);
+  await click('Sort');
+  const oldest = [...document.querySelectorAll<HTMLElement>('[role=menuitemradio]')].find(node => node.textContent === 'Oldest first')!;
+  await act(async () => oldest.click()); await flush();
+  expect([...container.querySelectorAll('.om-gen-open')].map(node => node.getAttribute('aria-label'))).toEqual(['Picture B', 'Picture A']);
+
+  await click('Search assets');
+  const input = container.querySelector<HTMLInputElement>('input[type=search]')!;
+  const search = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(180)); await flush();
+  };
+  await search('unrelated');
+  expect(container.querySelector('.om-gen-count')?.textContent).toBe('0 assets');
+  expect(container.querySelector('.om-asset-empty')?.textContent).toContain('No matching assets');
+  await search('NEON');
+  expect(container.querySelector('.om-gen-count')?.textContent).toBe('1 assets');
+  expect(container.querySelectorAll('.om-gen-card-pending[data-state="failed"]')).toHaveLength(1);
+  await act(async () => lastComposerOnCreated?.({ ...jobFailed, id: 'job-stopped', state: 'cancelled', prompt: 'Stopped portrait' }));
+  await flush();
+  await search('portrait');
+  expect(container.querySelectorAll('.om-gen-card-pending')).toHaveLength(1);
+  expect(container.querySelector('.om-gen-card-pending')?.getAttribute('data-state')).toBe('cancelled');
+  await search('unrelated');
+  expect(container.querySelector('.om-gen-count')?.textContent).toBe('0 assets');
+  await search('portrait');
+  await click('Dismiss');
+  await search('');
   // Reuse prompt refills the left composer draft; Dismiss removes the failed placeholder tile.
   await act(async () => { button('Reuse prompt')!.click(); }); await flush();
   expect(studio.remember.mock.lastCall?.[0].prompt).toBe('Neon alley rain scene');
   await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click(); }); await flush();
   expect(container.querySelectorAll('.om-placeholder-stage')).toHaveLength(0);
+});
+
+it.each([
+  { current: 2, viewing: 1, prompt: 'Red square' },
+  { current: 1, viewing: 2, prompt: 'Blue square' },
+])('opens image details on V$viewing when V$current is current', async ({ current, viewing, prompt }) => {
+  const { sceneDestination, studioScenes } = await import('./creativeStudios');
+  const asset = fixture('squares');
+  const baseVersion = asset.versions[0];
+  asset.versions = [
+    { ...baseVersion, source: 'generated', prompt: 'Red square' },
+    { ...baseVersion, source: 'generated', id: 'squares-v2', prompt: 'Blue square' },
+  ];
+  asset.currentVersionId = asset.versions[current - 1].id;
+  records = new Map([[asset.id, asset]]);
+  const studio = {
+    destination: sceneDestination(studioScenes.find(scene => scene.id === 'text-to-image')!),
+    catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+    remember: vi.fn(),
+    chooseModel: vi.fn(),
+    useAsFirstFrame: vi.fn(),
+  };
+  await act(async () => root.render(<AssetsPage active studio={studio} />));
+  await flush();
+  await click('Generations');
+  await click(asset.name);
+  await click(`V${viewing}`);
+
+  const versionId = asset.versions[viewing - 1].id;
+  const url = assetMediaUrl(asset.id, versionId);
+  const lightbox = container.querySelector('.om-gen-lightbox')!;
+  expect(lightbox.querySelector('img')?.getAttribute('src')).toBe(url);
+  expect(lightbox.textContent).toContain(prompt);
+  expect(lightbox.querySelector('a[download]')?.getAttribute('href')).toBe(`${url}?download=1`);
+
+  await click('Asset details');
+  const details = container.querySelector('.om-asset-workspace')!;
+  expect(details.querySelector('.om-asset-viewer-stage img')?.getAttribute('src')).toBe(url);
+  expect(details.querySelector('.om-asset-provenance p')?.textContent).toBe(prompt);
+  expect(details.querySelector('a[download]')?.getAttribute('href')).toBe(`${url}?download=1`);
+  expect(details.querySelector('.om-asset-version[aria-pressed="true"] strong')?.textContent).toBe(`V${viewing}`);
+  expect(details.querySelector('.om-asset-version .om-badge')?.parentElement?.textContent).toBe(`V${current}Current`);
+  await click('Use as first frame');
+  expect(studio.useAsFirstFrame).toHaveBeenCalledWith({ name: asset.name, reference: { assetId: asset.id, versionId } });
+  await click('Edit as new version');
+  expect(container.querySelector('[aria-label="Creation draft"]')?.getAttribute('data-prompt')).toBe(prompt);
+});
+
+it('reports Asset version unavailable and clears the route instead of silently switching when a lightbox-selected version is deleted', async () => {
+  const { sceneDestination, studioScenes } = await import('./creativeStudios');
+  const asset = fixture('deleted-ver');
+  const baseVersion = asset.versions[0];
+  asset.versions = [
+    { ...baseVersion, source: 'generated', prompt: 'Original V1' },
+    { ...baseVersion, source: 'generated', id: 'deleted-ver-v2', prompt: 'Current V2' },
+  ];
+  asset.currentVersionId = 'deleted-ver-v2';
+  records = new Map([[asset.id, asset]]);
+  const onAssetRoute = vi.fn();
+  const studio = {
+    destination: sceneDestination(studioScenes.find(scene => scene.id === 'text-to-image')!),
+    catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+    remember: vi.fn(),
+    chooseModel: vi.fn(),
+  };
+  await act(async () => root.render(<AssetsPage active studio={studio} onAssetRoute={onAssetRoute} />));
+  await flush();
+  await click('Generations');
+  await click(asset.name);
+  await click('V1');
+
+  // Simulate V1 deleted server-side before Asset details refreshes the asset.
+  const latest = structuredClone(asset);
+  latest.versions = [latest.versions[1]];
+  latest.updatedAt = 2;
+  records.set(asset.id, latest);
+
+  await click('Asset details');
+  expect(container.querySelector('.om-asset-workspace')).toBeNull();
+  expect(document.querySelector('[role=alert]')?.textContent).toContain('Asset version unavailable');
+  expect(onAssetRoute).toHaveBeenLastCalledWith(null, null);
+});
+
+it.each([
+  ['remove-background', 'image', imageFeaturePrompt('remove-background', '保留发丝。'), '保留发丝。'],
+  ['video-camera-control', 'video', videoFeaturePrompt('camera-control', '向前走。', { movement: 'pan', pace: 'dynamic' }), '向前走。'],
+  ['video-multi-shot', 'video', videoFeaturePrompt('multi-shot', '穿过雨夜。', { shots: '2', style: 'match' }), '穿过雨夜。'],
+  ['relight', 'image', imageFeaturePrompt('relight', ''), ''],
+] as const)('refills the original %s prompt from card, lightbox and failed job', async (sceneId, modality, stored, original) => {
+  const { sceneDestination, studioScenes } = await import('./creativeStudios');
+  const asset = fixture('feature');
+  asset.modality = modality;
+  Object.assign(asset.versions[0], { source: 'generated', prompt: stored });
+  records = new Map([[asset.id, asset]]);
+  const studio = {
+    destination: sceneDestination(studioScenes.find(scene => scene.id === sceneId)!),
+    catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+    remember: vi.fn(),
+    chooseModel: vi.fn(),
+    initialDraft: { modality, prompt: 'Replace this draft', references: [] },
+  };
+  await act(async () => root.render(<AssetsPage active studio={studio} />));
+  await flush();
+  await click('Generations');
+  await click('More actions');
+  const menuItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === 'Reuse prompt')!;
+  await act(async () => menuItem.click());
+  await flush();
+  const applied = () => container.querySelector('input[aria-label="Creation draft"]')!;
+  expect(applied().getAttribute('data-prompt')).toBe(original);
+  expect(applied().getAttribute('data-prompt-applied-token')).toBe('1');
+
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-gen-open')!.click());
+  expect(container.querySelector('.om-gen-lightbox')?.textContent).toContain(stored);
+  await click('Reuse prompt');
+  expect(applied().getAttribute('data-prompt')).toBe(original);
+  expect(applied().getAttribute('data-prompt-applied-token')).toBe('2');
+
+  const failedJob: import('../../../shared/gateway').GenerationJob = {
+    id: 'feature-failure', modality, prompt: stored, state: 'failed',
+    model: { id: 'opendesign:test', label: 'Test model', provider: 'opendesign' },
+    createdAt: 300, updatedAt: 300,
+  };
+  await act(async () => lastComposerOnCreated?.(failedJob));
+  await flush();
+  await click('Reuse prompt');
+  expect(applied().getAttribute('data-prompt')).toBe(original);
+  expect(applied().getAttribute('data-prompt-applied-token')).toBe('3');
+});
+
+it.each([
+  ['text-to-video', 'video', videoFeaturePrompt('camera-control', '向前走。', { movement: 'pan', pace: 'dynamic' })],
+  ['text-to-image', 'image', imageFeaturePrompt('remove-background', '')],
+] as const)('preserves user-authored prompts verbatim when reusing from non-feature scene %s', async (sceneId, modality, stored) => {
+  const { sceneDestination, studioScenes } = await import('./creativeStudios');
+  const asset = fixture('plain');
+  asset.modality = modality;
+  Object.assign(asset.versions[0], { source: 'generated', prompt: stored });
+  records = new Map([[asset.id, asset]]);
+  const studio = {
+    destination: sceneDestination(studioScenes.find(scene => scene.id === sceneId)!),
+    catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+    remember: vi.fn(),
+    chooseModel: vi.fn(),
+    initialDraft: { modality, prompt: 'Replace this draft', references: [] },
+  };
+  await act(async () => root.render(<AssetsPage active studio={studio} />));
+  await flush();
+  await click('Generations');
+  await click('More actions');
+  const menuItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === 'Reuse prompt')!;
+  await act(async () => menuItem.click());
+  await flush();
+  const applied = () => container.querySelector('input[aria-label="Creation draft"]')!;
+  expect(applied().getAttribute('data-prompt')).toBe(stored);
+
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-gen-open')!.click());
+  await click('Reuse prompt');
+  expect(applied().getAttribute('data-prompt')).toBe(stored);
+
+  const failedJob: import('../../../shared/gateway').GenerationJob = {
+    id: 'plain-failure', modality, prompt: stored, state: 'failed',
+    model: { id: 'opendesign:test', label: 'Test model', provider: 'opendesign' },
+    createdAt: 300, updatedAt: 300,
+  };
+  await act(async () => lastComposerOnCreated?.(failedJob));
+  await flush();
+  await click('Reuse prompt');
+  expect(applied().getAttribute('data-prompt')).toBe(stored);
 });
 
 it('renders justified equal-height Generations flows for both Image and Video with human model names and unclipped Cinema Lightbox', async () => {
@@ -844,11 +1054,13 @@ it('renders justified equal-height Generations flows for both Image and Video wi
   expect(videoCards[0].textContent).toContain('5s');
   expect(videoCards[0].textContent).toContain('720p');
   expect(videoCards[0].textContent).not.toContain('account:doubao-seedance-2-5-260628');
+  expect(videoCards[0].querySelector('a[download]')?.getAttribute('href')).toBe(`${assetMediaUrl(clipA.id, clipA.currentVersionId)}?download=1`);
   // Clicking the vertical video opens the Cinema Lightbox with controls intact.
   await act(async () => { videoCards[0].querySelector<HTMLButtonElement>('.om-gen-open')!.click(); });
   const videoLightbox = container.querySelector('[role="dialog"].om-gen-lightbox')!;
   expect(videoLightbox).not.toBeNull();
   expect(videoLightbox.querySelector('video.om-gen-lightbox-video')).not.toBeNull();
+  expect(videoLightbox.querySelector('a[download]')?.getAttribute('href')).toBe(`${assetMediaUrl(clipA.id, clipA.currentVersionId)}?download=1`);
   expect(videoLightbox.textContent).toContain('Slow dolly across studio table');
 });
 
@@ -910,13 +1122,13 @@ it('keeps the empty studio canvas model aligned with composer selection on Codex
   await act(async () => container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1].click());
   expect(container.textContent).toContain('Codex Image');
 
-  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 16 };
+  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 5 };
   const seedream = { id: 'opendesign:seedream-5.5', provider: 'opendesign', modelId: 'seedream-5.5', label: 'seedream-5.5', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 1 };
   const multiRefResult = creationModels(
     { models: [seedream, sunburst], status: { routes: {}, providers: [{ id: 'opendesign', label: 'OpenDesign Cloud', available: true }] } } as never,
     'image',
-    seedream.id,
-    studioScenes.find(scene => scene.id === 'character')!,
+    null,
+    studioScenes.find(scene => scene.id === 'image-edit')!,
     false,
     2,
   );
@@ -925,21 +1137,21 @@ it('keeps the empty studio canvas model aligned with composer selection on Codex
   expect(multiRefResult.compatible.some(model => model.modelId === 'seedream-5.5')).toBe(false);
 });
 
-it('supports multi-file reference upload up to 5 images on Character reference while keeping single-file upload on Remove background', async () => {
+it('supports multi-file reference upload up to 5 images on Edit image while keeping single-file upload on Remove background', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 16 };
+  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 5 };
   const seedream = { id: 'opendesign:seedream-5.5', provider: 'opendesign', modelId: 'seedream-5.5', label: 'seedream-5.5', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 1 };
   const catalog = {
     models: [seedream, sunburst],
     status: { routes: {}, providers: [{ id: 'opendesign', label: 'OpenDesign Cloud', available: true }] },
   };
   const remember = vi.fn();
-  const characterStudio = {
-    destination: mediaEditorDestination('character'),
+  const imageEditStudio = {
+    destination: mediaEditorDestination('image-edit'),
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember, chooseModel: vi.fn(),
   };
-  await act(async () => root.render(<AssetsPage active studio={characterStudio} />)); await flush();
+  await act(async () => root.render(<AssetsPage active studio={imageEditStudio} />)); await flush();
 
   const refInput = container.querySelector<HTMLInputElement>('input[data-reference-upload="true"]')!;
   expect(refInput.multiple).toBe(true);
@@ -951,7 +1163,7 @@ it('supports multi-file reference upload up to 5 images on Character reference w
   Object.defineProperty(refInput, 'files', { configurable: true, value: files });
   await act(async () => refInput.dispatchEvent(new Event('change', { bubbles: true }))); await flush();
 
-  // Caps imported references at the Character reference limit (5) without uploading the excess 6th file.
+  // Caps imported references at the selected model's limit (5) without uploading the excess 6th file.
   expect(uploadLibraryAsset).toHaveBeenCalledTimes(5);
   expect(remember.mock.lastCall?.[0].references).toHaveLength(5);
   expect(remember.mock.lastCall?.[0].references.map((item: { reference: { assetId: string } }) => item.reference.assetId)).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
@@ -963,9 +1175,9 @@ it('supports multi-file reference upload up to 5 images on Character reference w
   const rememberPartial = vi.fn();
   const fourRefs = ['c1', 'c2', 'c3', 'c4'].map(id => ({ reference: { assetId: id, versionId: `${id}-v1` }, name: `Picture ${id}` }));
   const partialStudio = {
-    destination: mediaEditorDestination('character'),
+    destination: mediaEditorDestination('image-edit'),
     initialDraft: { modality: 'image' as const, prompt: '', references: fourRefs },
-    draftKey: 'character:partial',
+    draftKey: 'image-edit:partial',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember: rememberPartial, chooseModel: vi.fn(),
   };
@@ -999,7 +1211,7 @@ it('supports multi-file reference upload up to 5 images on Character reference w
 
 it('shows Reference limit reached when another reference fills the last slot while an upload is in flight', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 16 };
+  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 5 };
   const catalog = {
     models: [sunburst],
     status: { routes: {}, providers: [{ id: 'opendesign', label: 'OpenDesign Cloud', available: true }] },
@@ -1007,9 +1219,9 @@ it('shows Reference limit reached when another reference fills the last slot whi
   const fourRefs = ['c1', 'c2', 'c3', 'c4'].map(id => ({ reference: { assetId: id, versionId: `${id}-v1` }, name: `Picture ${id}` }));
   const remember = vi.fn();
   const studio = {
-    destination: mediaEditorDestination('character'),
+    destination: mediaEditorDestination('image-edit'),
     initialDraft: { modality: 'image' as const, prompt: '', references: fourRefs },
-    draftKey: 'character:race',
+    draftKey: 'image-edit:race',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember, chooseModel: vi.fn(),
   };
@@ -1037,7 +1249,7 @@ it('shows Reference limit reached when another reference fills the last slot whi
 
 it('supports multi-select in AssetPicker capped to remaining reference slots and rejects uncompressible >2 MiB drops early', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 16 };
+  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 5 };
   const catalog = {
     models: [sunburst],
     status: { routes: {}, providers: [{ id: 'opendesign', label: 'OpenDesign Cloud', available: true }] },
@@ -1046,9 +1258,9 @@ it('supports multi-select in AssetPicker capped to remaining reference slots and
   const remember = vi.fn();
   const threeRefs = ['r1', 'r2', 'r3'].map(id => ({ reference: { assetId: id, versionId: `${id}-v1` }, name: `Picture ${id}` }));
   const studio = {
-    destination: mediaEditorDestination('character'),
+    destination: mediaEditorDestination('image-edit'),
     initialDraft: { modality: 'image' as const, prompt: '', references: threeRefs },
-    draftKey: 'character:multipick',
+    draftKey: 'image-edit:multipick',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember, chooseModel: vi.fn(),
   };
@@ -1072,14 +1284,14 @@ it('supports multi-select in AssetPicker capped to remaining reference slots and
   await click('Use selected (2)');
   expect(remember.mock.lastCall?.[0].references.map((item: { reference: { assetId: string } }) => item.reference.assetId)).toEqual(['r1', 'r2', 'r3', 'A', 'B']);
 
-  // Dropping an uncompressible > 2 MiB image on a fresh Character reference draft surfaces the 2 MiB error early without calling uploadLibraryAsset.
+  // Dropping an uncompressible > 2 MiB image on a fresh Edit image draft surfaces the 2 MiB error early without calling uploadLibraryAsset.
   await act(async () => root.unmount()); root = createRoot(container);
   vi.mocked(uploadLibraryAsset).mockClear();
   vi.stubGlobal('createImageBitmap', vi.fn(async () => { throw new Error('cannot decode'); }));
   vi.stubGlobal('Image', undefined);
   const freshStudio = {
-    destination: mediaEditorDestination('character'),
-    draftKey: 'character:oversized',
+    destination: mediaEditorDestination('image-edit'),
+    draftKey: 'image-edit:oversized',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember: vi.fn(), chooseModel: vi.fn(),
   };
@@ -1101,7 +1313,7 @@ it('supports multi-select in AssetPicker capped to remaining reference slots and
 
 it('keeps AssetPicker multi-select stable across in-flight uploads, ignores already-attached assets for quota, validates picked size, and stops batch on unmount', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 16 };
+  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 5 };
   const catalog = {
     models: [sunburst],
     status: { routes: {}, providers: [{ id: 'opendesign', label: 'OpenDesign Cloud', available: true }] },
@@ -1118,9 +1330,9 @@ it('keeps AssetPicker multi-select stable across in-flight uploads, ignores alre
     { reference: { assetId: 'r3', versionId: 'r3-v1' }, name: 'Picture r3' },
   ];
   const studio = {
-    destination: mediaEditorDestination('character'),
+    destination: mediaEditorDestination('image-edit'),
     initialDraft: { modality: 'image' as const, prompt: '', references: initialRefs },
-    draftKey: 'character:picker-stability',
+    draftKey: 'image-edit:picker-stability',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember, chooseModel: vi.fn(),
   };
@@ -1152,8 +1364,8 @@ it('keeps AssetPicker multi-select stable across in-flight uploads, ignores alre
   await act(async () => root.unmount()); root = createRoot(container);
   const rememberBig = vi.fn();
   await act(async () => root.render(<AssetsPage active studio={{
-    destination: mediaEditorDestination('character'),
-    draftKey: 'character:big-pick',
+    destination: mediaEditorDestination('image-edit'),
+    draftKey: 'image-edit:big-pick',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember: rememberBig, chooseModel: vi.fn(),
   }} />)); await flush();
@@ -1183,9 +1395,9 @@ it('keeps AssetPicker multi-select stable across in-flight uploads, ignores alre
   const fourRefs = ['r1', 'r2', 'r3', 'r4'].map(id => ({ reference: { assetId: id, versionId: `${id}-v1` }, name: `Picture ${id}` }));
   const rememberFallback = vi.fn();
   await act(async () => root.render(<AssetsPage active studio={{
-    destination: mediaEditorDestination('character'),
+    destination: mediaEditorDestination('image-edit'),
     initialDraft: { modality: 'image' as const, prompt: '', references: fourRefs },
-    draftKey: 'character:rejected-first',
+    draftKey: 'image-edit:rejected-first',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember: rememberFallback, chooseModel: vi.fn(),
   }} />)); await flush();
@@ -1234,7 +1446,7 @@ it('keeps AssetPicker multi-select stable across in-flight uploads, ignores alre
 
 it('rejects oversized generated assets when attaching from the Generations lightbox', async () => {
   const { mediaEditorDestination } = await import('./creativeStudios');
-  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 16 };
+  const sunburst = { id: 'opendesign:gpt-image-2.6-sunburst', provider: 'opendesign', modelId: 'gpt-image-2.6-sunburst', label: 'gpt-image-2.6-sunburst', modality: 'image' as const, mode: 'text-to-image', source: 'live' as const, supportsImageReference: true, maxInputImages: 5 };
   const catalog = {
     models: [sunburst],
     status: { routes: {}, providers: [{ id: 'opendesign', label: 'OpenDesign Cloud', available: true }] },
@@ -1246,8 +1458,8 @@ it('rejects oversized generated assets when attaching from the Generations light
   records.set('GENBIG', generatedBig);
   const rememberGen = vi.fn();
   await act(async () => root.render(<AssetsPage active studio={{
-    destination: mediaEditorDestination('character'),
-    draftKey: 'character:gen-history-big',
+    destination: mediaEditorDestination('image-edit'),
+    draftKey: 'image-edit:gen-history-big',
     catalog: { catalog, failed: false, retry: vi.fn() },
     remember: rememberGen, chooseModel: vi.fn(),
   }} />)); await flush();
@@ -1264,4 +1476,181 @@ it('rejects oversized generated assets when attaching from the Generations light
   await act(async () => { useRefBtn!.click(); }); await flush();
   expect(document.body.textContent).toContain('The reference image is larger than the 2 MiB OpenDesign upload limit.');
   expect(rememberGen.mock.lastCall?.[0].references).toEqual([]);
+});
+
+it('confirms example prompt application with toast, composer prompt token, and applied button state', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const remember = vi.fn();
+  const studio = {
+    destination: mediaEditorDestination('text-to-video'),
+    draftKey: 'cinema/text-to-video:feedback',
+    catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+    remember,
+    chooseModel: vi.fn(),
+  };
+  await act(async () => root.render(<AssetsPage active studio={studio} />)); await flush();
+
+  const draftInput = container.querySelector<HTMLInputElement>('input[aria-label="Creation draft"]')!;
+  const action = container.querySelector<HTMLButtonElement>('.om-canvas-idea-prompt')!;
+  expect(action.textContent).toBe('Use this example');
+  expect(action.getAttribute('data-applied')).toBeNull();
+  expect(lastComposerPromptAppliedToken).toBe(0);
+
+  await act(async () => { action.click(); }); await flush();
+  expect(draftInput.getAttribute('data-prompt')).toContain('orange soda bottle');
+  expect(lastComposerPromptAppliedToken).toBe(1);
+  expect(action.textContent).toBe('Example applied');
+  expect(action.getAttribute('data-applied')).toBe('true');
+  expect(document.body.textContent).toContain('Prompt loaded into editor');
+
+  // Clicking again while already filled still increments the composer feedback token.
+  await act(async () => { action.click(); }); await flush();
+  expect(lastComposerPromptAppliedToken).toBe(2);
+  expect(document.body.textContent).toContain('Prompt loaded into editor');
+
+  // Editing the prompt away from the example restores the original button label.
+  await act(async () => {
+    lastComposerSetDraft?.(current => ({ ...current, prompt: 'A custom shot' }));
+  }); await flush();
+  expect(action.textContent).toBe('Use this example');
+  expect(action.getAttribute('data-applied')).toBeNull();
+});
+
+it('tracks applied state per example card in the image canvas guide', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const studio = {
+    destination: mediaEditorDestination('text-to-image'),
+    draftKey: 'design/text-to-image:feedback',
+    catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+    remember: vi.fn(),
+    chooseModel: vi.fn(),
+  };
+  await act(async () => root.render(<AssetsPage active studio={studio} />)); await flush();
+
+  const draftInput = container.querySelector<HTMLInputElement>('input[aria-label="Creation draft"]')!;
+  const action = container.querySelector<HTMLButtonElement>('.om-canvas-idea-prompt')!;
+  expect(action.textContent).toBe('Use this example');
+
+  await act(async () => { action.click(); }); await flush();
+  expect(draftInput.getAttribute('data-prompt')).toContain('amber glass bottle');
+  expect(lastComposerPromptAppliedToken).toBe(1);
+  expect(action.textContent).toBe('Example applied');
+  expect(action.getAttribute('data-applied')).toBe('true');
+  expect(document.body.textContent).toContain('Prompt loaded into editor');
+
+  // Switching to another example card resets the action back to Use this example for that card.
+  const deckButtons = container.querySelectorAll<HTMLButtonElement>('.om-canvas-deck button');
+  await act(async () => { deckButtons[1].click(); }); await flush();
+  expect(action.textContent).toBe('Use this example');
+  expect(action.getAttribute('data-applied')).toBeNull();
+});
+
+it('passes pending prompt feedback when opening a closed standalone library creator and clears it on later draft resets', async () => {
+  const jobFailed: import('../../../shared/gateway').GenerationJob = {
+    id: 'job-fail-closed', requestId: 'req-fail-closed', modality: 'image', prompt: 'Neon alley rain scene', state: 'failed',
+    error: 'Provider timeout',
+    model: { id: 'gpt-image-2', label: 'GPT Image 2', provider: 'opendesign' },
+    createdAt: 250, updatedAt: 250,
+  };
+  let polledJobs: import('../../../shared/gateway').GenerationJob[] = [];
+  const baseImpl = vi.mocked(assetRequest).getMockImplementation()!;
+  vi.mocked(assetRequest).mockImplementation(async args => {
+    if (args.action === 'jobs') return { jobs: structuredClone(polledJobs) };
+    return baseImpl(args);
+  });
+
+  await render();
+  expect(container.querySelector('[aria-label="Creation draft"]')).toBeNull();
+
+  // Create a failed placeholder tile, then close the standalone creator before clicking Reuse prompt.
+  await click('AI Create');
+  polledJobs = [jobFailed];
+  await act(async () => { lastComposerOnCreated?.(jobFailed); }); await flush();
+  await act(async () => { lastComposerOnClose?.(); }); await flush();
+  expect(container.querySelector('[aria-label="Creation draft"]')).toBeNull();
+
+  await click('Reuse prompt');
+  const openedDraft = container.querySelector<HTMLInputElement>('[aria-label="Creation draft"]')!;
+  expect(openedDraft).not.toBeNull();
+  expect(openedDraft.getAttribute('data-prompt')).toBe('Neon alley rain scene');
+  expect(openedDraft.getAttribute('data-prompt-applied-token')).toBe('1');
+  expect(document.body.textContent).toContain('Prompt loaded into editor');
+
+  // Starting a new draft resets the token to 0 so remounted tasks never replay stale prompt feedback.
+  await act(async () => { container.querySelector<HTMLButtonElement>('.om-assets-heading button[data-primary]')!.click(); }); await flush();
+  expect(container.querySelector<HTMLInputElement>('[aria-label="Creation draft"]')?.getAttribute('data-prompt-applied-token')).toBe('0');
+
+  // Closing and reusing again issues a fresh monotonic token on the newly opened composer.
+  await act(async () => { lastComposerOnClose?.(); }); await flush();
+  await click('Reuse prompt');
+  expect(container.querySelector<HTMLInputElement>('[aria-label="Creation draft"]')?.getAttribute('data-prompt-applied-token')).toBe('2');
+});
+
+it('keeps standalone persisted draft cleared after job creation until the user edits again', async () => {
+  window.sessionStorage.clear();
+  await render();
+  await click('AI Create');
+  await act(async () => {
+    lastComposerSetDraft?.({ modality: 'image', prompt: 'Golden hour desert train', references: [] });
+  });
+  await flush();
+  expect(window.sessionStorage.getItem('openmotion.studio.drafts.v1')).toContain('Golden hour desert train');
+
+  const jobCreated: import('../../../shared/gateway').GenerationJob = {
+    id: 'job-created-clear', requestId: 'req-created-clear', modality: 'image', prompt: 'Golden hour desert train', state: 'queued',
+    model: { id: 'gpt-image-2', label: 'GPT Image 2', provider: 'opendesign' },
+    createdAt: 300, updatedAt: 300,
+  };
+  // Mirror AssetComposer / SoundComposer production order: queue model/parameter update right before onCreated.
+  await act(async () => {
+    lastComposerSetDraft?.(current => ({ ...current, model: 'gpt-image-2', parameters: { aspectRatio: '16:9' } }));
+    lastComposerOnCreated?.(jobCreated);
+  });
+  await flush();
+  expect(window.sessionStorage.getItem('openmotion.studio.drafts.v1')).toBeNull();
+
+  // Editing again after submission persists the new unsaved prompt.
+  await act(async () => {
+    lastComposerSetDraft?.({ modality: 'image', prompt: 'Midnight neon harbor', references: [] });
+  });
+  await flush();
+  expect(window.sessionStorage.getItem('openmotion.studio.drafts.v1')).toContain('Midnight neon harbor');
+  window.sessionStorage.clear();
+});
+
+it('keeps current job card visible when reopening a completed task from library Tasks even while pending/failed placeholders exist (OPEND-5664)', async () => {
+  const completedImageJob: import('../../../shared/gateway').GenerationJob = {
+    id: 'job-completed-img', requestId: 'req-completed-img', modality: 'image', prompt: 'Completed poster', state: 'completed',
+    saveToLibrary: true,
+    model: { id: 'nano-banana-2-lite', label: 'Nano Banana 2 Lite', provider: 'opendesign' },
+    libraryAssets: [{ assetId: 'A', versionId: 'A-v1' }],
+    createdAt: 400, updatedAt: 410,
+  };
+  const runningVideoJob: import('../../../shared/gateway').GenerationJob = {
+    id: 'job-running-vid', requestId: 'req-running-vid', modality: 'video', prompt: 'Still rendering', state: 'running',
+    saveToLibrary: true,
+    model: { id: 'wan-2.7', label: 'Wan 2.7', provider: 'opendesign' },
+    createdAt: 420, updatedAt: 425,
+  };
+  const baseImpl = vi.mocked(assetRequest).getMockImplementation()!;
+  vi.mocked(assetRequest).mockImplementation(async args => {
+    if (args.action === 'jobs') return { jobs: [runningVideoJob, completedImageJob] };
+    return baseImpl(args);
+  });
+
+  await render();
+  const completedTask = lastTaskMenuTasks.find(task => task.id === 'job-completed-img');
+  expect(completedTask).toBeDefined();
+  await act(async () => { lastTaskMenuOnSelect?.(completedTask!); });
+  await flush();
+  // Even though runningVideoJob keeps showLibraryPlaceholders=true in the gallery,
+  // the reopened completed task is not a placeholder tile and must show AssetGenerationCard (with "View asset").
+  expect(lastShowCurrentJob).toBe(true);
+
+  const runningTask = lastTaskMenuTasks.find(task => task.id === 'job-running-vid');
+  expect(runningTask).toBeDefined();
+  await act(async () => { lastTaskMenuOnSelect?.(runningTask!); });
+  await flush();
+  // Reopening the running job that IS already shown as a placeholder tile avoids duplicating the card.
+  expect(lastShowCurrentJob).toBe(false);
 });

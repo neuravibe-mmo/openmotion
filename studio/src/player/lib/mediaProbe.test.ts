@@ -172,4 +172,39 @@ describe("media probe registry", () => {
     );
     expect(requestedSources).toHaveLength(1);
   });
+
+  it("skips bare project-relative paths when projectId is unset to avoid /editor/... 404s", async () => {
+    const apply = vi.fn();
+    const elements = [{ id: "welcome-soundtrack", tag: "audio", src: "assets/soundtrack.m4a" }];
+
+    expect(applyCachedSourceDurations(elements, null)).toEqual(elements);
+    await probeMissingSourceDurations(elements, null, apply);
+
+    expect(requestedSources).toEqual([]);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("reads an isolated asset lease through the parent project's canonical media route", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "openmotion-preview-origin";
+    meta.content = "https://preview.example.test";
+    document.head.append(meta);
+    try {
+      const same = meta.content + "/api/projects/project-a/preview/~assets/lease/assets/My%20clip.mp4?pt=preview&original=1";
+      const differentProject = meta.content + "/api/projects/project-b/preview/~assets/lease/assets/clip.mp4";
+      const differentOrigin = "https://cdn.example.test/api/projects/project-a/preview/~assets/lease/assets/clip.mp4";
+      const nonLease = meta.content + "/api/projects/project-a/preview/assets/other.mp4";
+      const apply = vi.fn();
+      await probeMissingSourceDurations([same, differentProject, differentOrigin, nonLease].map((src, index) => ({
+        id: String(index), tag: "video", src,
+      })), "project-a", apply);
+      expect(requestedSources).toEqual([
+        window.location.origin + "/api/projects/project-a/preview/assets/My%20clip.mp4?original=1",
+        differentProject, differentOrigin, nonLease,
+      ]);
+      expect(apply).toHaveBeenCalledTimes(4);
+    } finally {
+      meta.remove();
+    }
+  });
 });

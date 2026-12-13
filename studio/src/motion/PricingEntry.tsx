@@ -1,34 +1,64 @@
 import { useId, useState, type MouseEvent } from 'react';
 import { useI18n } from '../i18n/I18n';
-import { BLACK_FRIDAY_CAMPAIGN, campaignPricingUrl, newCampaignEntryId, useBlackFridayActive } from './campaignAttribution';
+import { isDesktopApp, openBillingAndRefreshOnFocus } from '../utils/platformHost';
+import { useAccountSummary } from './AccountSettings';
+import { BLACK_FRIDAY_CAMPAIGN, campaignPricingHref, newCampaignEntryId, pricingLinkTargetProps, useBlackFridayActive } from './campaignAttribution';
+import { markExternalCheckoutPending } from './entitlementModalBus';
 import type { CreativePage } from './exploreTracking';
 import { trackMotion } from './tracking';
 import styles from './PricingEntry.module.css';
 
+function resolvePricingHref(
+  locale: string,
+  entryId: string,
+  useUpgradeHandoff: boolean,
+  signedInBinding?: { requireAuth: boolean; expectedAppUserId?: string | null },
+): string {
+  return campaignPricingHref(locale, 'openmotion_header_pricing', entryId, useUpgradeHandoff, signedInBinding);
+}
+
 export function PricingEntry({ trackingPage }: { trackingPage: CreativePage }) {
   const { locale, t } = useI18n();
+  const { account } = useAccountSummary();
   const gradientId = useId();
   // Each click is its own Pricing entry: its id is on the link and on the click event, then replaced.
   const [entryId, setEntryId] = useState(newCampaignEntryId);
-  const href = campaignPricingUrl(locale, 'openmotion_header_pricing', entryId);
-  // Outside the campaign window the entry stays as plain Pricing: no badge, campaign label or campaign fields.
+  // In browser cloud mode (non-desktop, non-dev, when server upgrade handoff is enabled), route
+  // Pricing clicks through same-origin /auth/upgrade-handoff so the server authoritatively inspects
+  // the live om_session cookie at click time (avoiding stale guest-probe bypasses if another tab
+  // signed in) and safely redirects true guests to public Pricing.
+  const useUpgradeHandoff =
+    !isDesktopApp() &&
+    account?.authMode !== 'dev' &&
+    account?.upgradeHandoffEnabled !== false;
+  const signedInBinding =
+    account?.state === 'signed-in'
+      ? { requireAuth: true, expectedAppUserId: account.appUserId ?? null }
+      : undefined;
+  const href = resolvePricingHref(locale, entryId, useUpgradeHandoff, signedInBinding);
+  // Attribution still tags Pricing clicks during the active campaign window; the retired Black Friday 50% OFF badge is removed.
   const campaign = useBlackFridayActive();
-  const aria = campaign ? t('Pricing · Black Friday up to 50% off') : 'Pricing';
+  const aria = 'Pricing';
 
   function open(event: MouseEvent<HTMLAnchorElement>) {
-    void trackMotion('ui_click', { page_name: trackingPage, area: 'header', element: 'open_pricing', ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}), entry_id: entryId,
+    markExternalCheckoutPending('header_pricing', entryId);
+    void trackMotion('ui_click', { page_name: trackingPage, area: 'header', element: 'open_pricing', ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}), entry_id: entryId, hook_id: 'header_pricing',
       interaction_method: event.detail === 0 ? 'keyboard' : 'pointer' });
     // Stamp the click time on the address the browser is about to open, then replace the id for the next click.
-    event.currentTarget.href = campaignPricingUrl(locale, 'openmotion_header_pricing', entryId);
+    const targetUrl = resolvePricingHref(locale, entryId, useUpgradeHandoff, signedInBinding);
+    event.currentTarget.href = targetUrl;
     window.setTimeout(() => setEntryId(newCampaignEntryId()), 0);
+    if (isDesktopApp() && (event.button === 0 || event.button === 1)) {
+      event.preventDefault();
+      void openBillingAndRefreshOnFocus(targetUrl);
+    }
   }
 
   return (
     <a
       className={styles.trigger}
       href={href}
-      target="_blank"
-      rel="noopener noreferrer"
+      {...pricingLinkTargetProps()}
       aria-label={aria}
       onClick={open}
       onAuxClick={event => { if (event.button === 1) open(event); }}
@@ -48,15 +78,9 @@ export function PricingEntry({ trackingPage }: { trackingPage: CreativePage }) {
         />
       </svg>
       <span className={styles.label}>Pricing</span>
-      {campaign ? (
-        <span className={styles.badge} aria-hidden="true">
-          <span className={styles.badgeText}>50% OFF</span>
-        </span>
-      ) : (
-        <span className={styles.cornerBadge} aria-hidden="true">
-          <span className={styles.cornerBadgeText}>{t('Free credits')}</span>
-        </span>
-      )}
+      <span className={styles.cornerBadge} aria-hidden="true">
+        <span className={styles.cornerBadgeText}>{t('Free credits')}</span>
+      </span>
     </a>
   );
 }

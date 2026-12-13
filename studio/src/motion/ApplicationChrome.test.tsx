@@ -1,23 +1,60 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanupMounted, mountHost } from '../components/ui/mountHost.testHelpers';
+import { cleanupMounted, mountHost, trackedRoot } from '../components/ui/mountHost.testHelpers';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n/I18n';
 import { readStudioUiPreferences } from '../utils/studioUiPreferences';
 import { ApplicationAccountMenu } from './ApplicationChrome';
 import { SettingsCenter } from './SettingsCenter';
+import { resetMotionTrackingForTests } from './tracking';
+import { getBrowserTrackingDeviceId } from './trackingDeviceId';
 
+const accountHook = vi.hoisted(() => ({
+  account: null as Record<string, unknown> | null,
+  refresh: vi.fn(async () => {}),
+  setAccount: vi.fn(),
+  syncIdentity: vi.fn(),
+  resetIdentity: vi.fn(),
+  tracertEnabled: false,
+}));
 vi.mock('./WorkspaceFrame', () => ({ useWorkspaceChrome: () => ({ openHome: vi.fn(), openLibrary: vi.fn(), switchingDisabled: false, navigationCollapsed: false }) }));
-vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: null }), AccountSettings: () => null }));
+vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: accountHook.account, refresh: accountHook.refresh, setAccount: accountHook.setAccount }), AccountSettings: () => null, buildLoginUrl: () => '/auth/login' }));
+vi.mock('./tracertClient', () => ({
+  detectClientType: () => 'web',
+  captureTracertEvent: vi.fn(),
+  configureTracert: vi.fn(),
+  flushTracert: vi.fn(async () => {}),
+  getTracertStatus: () => ({ configured: false, enabled: accountHook.tracertEnabled, loaded: false, pendingOps: 0 }),
+  isTracertEnabled: () => accountHook.tracertEnabled,
+  resetTracertForTests: vi.fn(),
+  setTracertEnabled: vi.fn(),
+  setTracertIdentityResetListener: vi.fn(),
+  syncTracertIdentity: accountHook.syncIdentity,
+  resetTracertIdentity: accountHook.resetIdentity,
+}));
 vi.mock('./ModelSwitcher', () => ({ ModelSwitcher: () => null }));
 vi.mock('./GitHubLink', () => ({ GitHubLink: () => null }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: vi.fn(async () => ({ version: 'test' })) }));
 
-beforeEach(() => { localStorage.clear(); history.replaceState(null, '', '/'); });
+beforeEach(() => {
+  accountHook.account = null;
+  accountHook.refresh.mockClear();
+  accountHook.tracertEnabled = false;
+  accountHook.syncIdentity.mockClear();
+  accountHook.resetIdentity.mockClear();
+  localStorage.clear();
+  sessionStorage.clear();
+  delete window.google;
+  resetMotionTrackingForTests();
+  history.replaceState(null, '', '/');
+});
 afterEach(() => {
   cleanupMounted();
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.themePreference;
+  delete window.google;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const click = async (element: Element | null) => { expect(element).not.toBeNull(); act(() => (element as HTMLElement).click()); await settle(); };
@@ -80,4 +117,222 @@ it('switches the theme from the appearance submenu without navigating to setting
   expect(appearance().textContent).toBe('AppearanceLight');
   await click(appearance());
   expect(light().getAttribute('aria-checked')).toBe('true');
+});
+
+it('checks response.ok before suppressing One Tap and broadcasting sign-out from the header menu', async () => {
+  accountHook.account = {
+    state: 'signed-in',
+    authMode: 'oidc',
+    userId: 'om_u1',
+    appUserId: 'usr_app_1',
+    user: { name: 'Ada', email: 'ada@example.test' },
+    consoleUrl: 'https://open-design.ai/cloud',
+  };
+  const disableAutoSelect = vi.fn();
+  window.google = {
+    accounts: {
+      id: {
+        initialize: vi.fn(),
+        prompt: vi.fn(),
+        disableAutoSelect,
+        cancel: vi.fn(),
+      },
+    },
+  };
+  const openSettings = vi.fn();
+  const accountChanged = vi.fn();
+  window.addEventListener('motion:account-changed', accountChanged);
+
+  try {
+    // 1. Failed logout (HTTP 500) must NOT suppress One Tap or dispatch motion:account-changed
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'failed' }), { status: 500 })));
+    mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings={null} openSettings={openSettings} /></I18nProvider>);
+    await click(document.querySelector('[aria-label="Account menu"]'));
+    const signOutFailed = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Sign out'))!;
+    await click(signOutFailed);
+    expect(sessionStorage.getItem('od_onetap_suppressed_once')).toBeNull();
+    expect(disableAutoSelect).not.toHaveBeenCalled();
+    expect(accountChanged).not.toHaveBeenCalled();
+    expect(openSettings).toHaveBeenCalledWith('account');
+
+    // 2. Confirmed logout (HTTP 200) writes od_onetap_suppressed_once, disables auto-select, and dispatches motion:account-changed
+    openSettings.mockClear();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true }, { status: 200 })));
+    await click(document.querySelector('[aria-label="Account menu"]'));
+    const signOutOk = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Sign out'))!;
+    await click(signOutOk);
+    expect(sessionStorage.getItem('od_onetap_suppressed_once')).toBe('1');
+    expect(disableAutoSelect).toHaveBeenCalledTimes(1);
+    expect(accountChanged).toHaveBeenCalledTimes(1);
+    expect(openSettings).not.toHaveBeenCalled();
+    // The header switches to signed-out in the same step (no flash) and the browser stays opted out of
+    // background OpenDesign sync and One Tap until the next sign-in.
+    expect(accountHook.setAccount).toHaveBeenCalledWith(expect.objectContaining({ state: 'signed-out' }));
+    expect(localStorage.getItem('om_od_silent_signin_opt_out')).toBe('1');
+  } finally {
+    window.removeEventListener('motion:account-changed', accountChanged);
+  }
+});
+
+it('syncs canonical appUserId and externalWorkspaceId to tracking and resets identity on sign-out', async () => {
+  accountHook.account = {
+    state: 'signed-in',
+    userId: 'local-uuid-1',
+    appUserId: 'amr-app-user-42',
+    authMode: 'oidc',
+    plan: 'plus',
+    billingUnavailable: false,
+    user: { name: 'Ada', email: 'ada@example.test' },
+    activeWorkspace: {
+      id: 'local-ws-1',
+      slug: 'personal',
+      name: 'Personal',
+      role: 'owner',
+      externalWorkspaceId: 'amr-ws-99',
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })));
+
+  mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings={null} openSettings={() => {}} /></I18nProvider>);
+  await settle();
+
+  expect(accountHook.syncIdentity).toHaveBeenCalledWith({
+    signedIn: true,
+    userId: 'amr-app-user-42',
+    workspaceId: 'amr-ws-99',
+    workspaceRole: 'owner',
+    planTier: 'plus',
+  });
+
+  await click(document.querySelector('[aria-label="Account menu"]'));
+  const signOutItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Sign out'))!;
+  await click(signOutItem);
+
+  expect(accountHook.resetIdentity).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
+});
+
+it('rotates browser tracking device_id through ApplicationAccountMenu when a PostHog-only session expires', async () => {
+  accountHook.tracertEnabled = false;
+  const initialDeviceId = getBrowserTrackingDeviceId();
+  accountHook.account = {
+    state: 'signed-in',
+    userId: 'local-uuid-2',
+    appUserId: 'amr-app-user-expired',
+    authMode: 'oidc',
+    plan: 'plus',
+    billingUnavailable: false,
+    user: { name: 'Ada', email: 'ada@example.test' },
+    activeWorkspace: {
+      id: 'local-ws-2',
+      slug: 'personal',
+      name: 'Personal',
+      role: 'owner',
+      externalWorkspaceId: 'amr-ws-expired',
+    },
+  };
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = trackedRoot(host);
+  act(() => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <ApplicationAccountMenu settings={null} openSettings={() => {}} />
+      </I18nProvider>,
+    );
+  });
+  await settle();
+  expect(getBrowserTrackingDeviceId()).toBe(initialDeviceId);
+
+  // Session expires without clicking Sign out (account transitions to signed-out).
+  accountHook.account = {
+    state: 'signed-out',
+    authMode: 'oidc',
+    activeWorkspace: null,
+  };
+  act(() => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <ApplicationAccountMenu settings={null} openSettings={() => {}} />
+      </I18nProvider>,
+    );
+  });
+  await settle();
+  host.remove();
+
+  const rotatedDeviceId = getBrowserTrackingDeviceId();
+  expect(rotatedDeviceId).toBeTruthy();
+  expect(rotatedDeviceId).not.toBe(initialDeviceId);
+});
+
+it('shows plan, quota ring, and available balance in the account popover without Personal workspace or PAT clutter', async () => {
+  accountHook.account = {
+    state: 'signed-in',
+    userId: 'u-1',
+    authMode: 'oidc',
+    plan: 'plus',
+    balance: '85',
+    quota: { kind: '7d', remainingPercent: 72, resetsAt: '2026-12-09T00:00:00Z' },
+    billingUnavailable: false,
+    user: { name: 'Eli-Beta', email: 'eli@example.test' },
+    activeWorkspace: { id: 'ws-1', slug: 'personal-workspace', name: 'Personal workspace', role: 'owner' },
+  };
+  const openSettings = vi.fn();
+  mountHost(
+    <I18nProvider initialLocale="zh-CN">
+      <ApplicationAccountMenu settings={null} openSettings={openSettings} trackingPage="explore" />
+    </I18nProvider>,
+  );
+
+  // Signed-in trigger uses the round avatar framed by the remaining-credits ring.
+  const avatar = document.querySelector('.om-account-trigger .om-avatar[data-round]');
+  expect(avatar).not.toBeNull();
+  expect(avatar?.querySelector('svg[data-share="72"]')).not.toBeNull();
+
+  await click(document.querySelector('[aria-label="账户菜单"]'));
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  const texts = items.map(item => item.textContent ?? '');
+  expect(texts[0]).toContain('Eli-Beta');
+  expect(texts[0]).toContain('Plus 套餐');
+  expect(texts[1]).toContain('套餐额度');
+  expect(texts[1]).toContain('剩余 72%');
+  expect(texts[1]).toContain('可用余额 $85.00');
+  expect(texts.some(text => text.includes('Personal workspace'))).toBe(false);
+  expect(texts.some(text => text.includes('个人访问令牌'))).toBe(false);
+
+  // Clicking the balance/quota item opens Subscription & usage directly.
+  await click(items[1]!);
+  expect(openSettings).toHaveBeenCalledWith('subscription');
+
+  // Returning to Studio triggers a billing refresh.
+  act(() => { window.dispatchEvent(new Event('focus')); });
+  expect(accountHook.refresh).toHaveBeenCalledWith(true);
+});
+
+it('shows wallet balance alone in the account popover when quota is absent', async () => {
+  accountHook.account = {
+    state: 'signed-in',
+    userId: 'u-2',
+    authMode: 'oidc',
+    plan: 'free',
+    balance: '12.5',
+    billingUnavailable: false,
+    user: { name: 'Mason', email: 'mason@example.test' },
+  };
+  mountHost(
+    <I18nProvider initialLocale="zh-CN">
+      <ApplicationAccountMenu settings={null} openSettings={() => {}} />
+    </I18nProvider>,
+  );
+  const avatar = document.querySelector('.om-account-trigger .om-avatar[data-round]');
+  expect(avatar).not.toBeNull();
+  expect(avatar?.querySelector('svg[data-share]')).toBeNull();
+
+  await click(document.querySelector('[aria-label="账户菜单"]'));
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  expect(items[0]?.textContent).toContain('Mason');
+  expect(items[0]?.textContent).toContain('免费版');
+  expect(items[1]?.textContent).toContain('可用余额');
+  expect(items[1]?.textContent).toContain('剩余 $12.50');
 });

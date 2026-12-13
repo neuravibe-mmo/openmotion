@@ -64,6 +64,8 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
         leaf('scenarios', 'scenarios'),
         leaf('scenarios/:id', 'scenario'),
         leaf('game', 'game'),
+        leaf('agent', 'agent'),
+        leaf('super-agent', 'agent'),
         leaf('skills', 'skills'),
         leaf('skills/:id', 'skills'),
         leaf('model-hub', 'model-hub'),
@@ -82,7 +84,8 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
         leaf('templates', 'templates'),
         leaf('editor', 'editor'),
         leaf('editor/:projectId', 'editor'),
-        leaf('*', 'explore'),
+        leaf('404', 'not-found'),
+        leaf('*', 'not-found'),
       ],
     },
   ];

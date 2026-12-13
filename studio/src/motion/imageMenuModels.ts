@@ -1,9 +1,11 @@
 import { generationOptions } from '../../../shared/generation-options';
-import type { Model, ProviderState } from '../../../shared/gateway';
+import { isOpenDesignProvider, type Model, type ProviderState } from '../../../shared/gateway';
 import { providerRegistry, registeredProvider } from '../../../shared/provider-registry';
 import { openDesignImageReferenceCap, openDesignModelLabel, openDesignModels } from '../../../shared/opendesign-models';
-import { videoModelBadge } from '../../../shared/video-features';
+import { videoModelBadge, videoModelLabel } from '../../../shared/video-features';
 import { supportsScene, studioScenes } from './creativeStudios';
+import { isCloudWebMode } from './entitlementModalBus';
+import { isUnifiedCloudGateway } from './ProviderSetupNotice';
 
 export const imageScene = studioScenes.find(scene => scene.id === 'text-to-image')!;
 export const editImageScene = studioScenes.find(scene => scene.id === 'image-edit')!;
@@ -42,17 +44,17 @@ export function imageModelBadge(model: Model) {
   if (model.modality === 'video') return videoModelBadge(model);
   return ['New', 'New', 'Popular', 'Popular', 'Popular'][familyIndex(model)];
 }
-export function isOpenDesignProvider(providerId: string) {
-  return providerId === 'account' || providerId === 'opendesign';
-}
+export { isOpenDesignProvider };
 export function providerDisplayName(providerId: string, providers: ProviderState[] = []) {
   return providers.find(provider => provider.id === providerId)?.label ?? registeredProvider(providerId)?.label ?? providerId;
 }
 
-/** OpenDesign Cloud (API key) first, then the OpenDesign account, then the settings order of built-in providers.
+/** OpenDesign account first on Web Cloud, OpenDesign Cloud (API key) first in local/BYOK mode.
  * CreationModelPicker lifts a ready OpenDesign route ahead of an unready one while keeping OpenDesign first. */
-const openDesignOrder = ['opendesign', 'account'];
+const desktopOpenDesignOrder = ['opendesign', 'account'];
+const cloudOpenDesignOrder = ['account', 'opendesign'];
 export function providerRank(providerId: string) {
+  const openDesignOrder = isCloudWebMode() ? cloudOpenDesignOrder : desktopOpenDesignOrder;
   const openDesign = openDesignOrder.indexOf(providerId);
   if (openDesign >= 0) return openDesign;
   const index = providerRegistry.findIndex(provider => provider.id === providerId);
@@ -60,10 +62,23 @@ export function providerRank(providerId: string) {
 }
 export const providerReady = (providers: ProviderState[], providerId: string) => providers.some(provider => provider.id === providerId && provider.available);
 
+export function generationAccountPrompt(providers: readonly ProviderState[]): 'sign-in' | 'upgrade' | undefined {
+  const account = providers.find(provider => provider.id === 'account');
+  if (account) {
+    if (account.available) return account.mediaEntitlement === 'not-included' ? 'upgrade' : undefined;
+    const cloud = providers.find(provider => provider.id === 'opendesign');
+    if (cloud && !cloud.configured && !cloud.available) return 'sign-in';
+    return undefined;
+  }
+  const cloud = providers.find(provider => provider.id === 'opendesign');
+  if (cloud?.mediaEntitlement === 'not-included') return 'upgrade';
+  return undefined;
+}
+
 /** The same model served by several providers is one choice; providers are picked after the model. */
 export type ModelFamily = { key: string; label: string; variants: Model[]; representative: Model; ready: boolean };
 export const modelFamilyLabel = (model: Model) => (isOpenDesignProvider(model.provider) && openDesignModelLabel(model.modelId))
-  || (model.modality === 'image' ? imageModelLabel(model) : model.label);
+  || (model.modality === 'image' ? imageModelLabel(model) : model.modality === 'video' ? videoModelLabel(model) : model.label);
 export const modelFamilyKey = (model: Model) => model.modality + ':' + normalize(modelFamilyLabel(model));
 
 /** Choose a provider variant: keep the current provider when it is ready, otherwise the first ready one in provider order. */
@@ -88,8 +103,11 @@ export function modelFamilies(models: Model[], providers: ProviderState[]): Mode
     || a.label.localeCompare(b.label));
 }
 
-/** Before the OpenDesign key or sign-in is set up its models still open and ask for setup; afterwards the live catalogue decides. */
+/** Before any OpenDesign route is set up in local/BYOK mode its models still open and ask for setup;
+ * once OpenDesign is ready or in unified Cloud mode, the live gateway catalogue is the sole source of truth. */
 export function withOpenDesignModels(models: Model[], providers: ProviderState[]): Model[] {
+  if (isUnifiedCloudGateway(providers)) return models;
+  if (providers.some(provider => isOpenDesignProvider(provider.id) && provider.available)) return models;
   const known = new Set(models.map(model => model.id));
   const missing = (['opendesign', 'account'] as const).filter(provider => !providerReady(providers, provider)).flatMap(provider =>
     openDesignModels.filter(model => !known.has(provider + ':' + model.modelId)).map((model): Model => {
@@ -104,12 +122,20 @@ export function withOpenDesignModels(models: Model[], providers: ProviderState[]
   return [...models, ...missing];
 }
 
-/** Menus list a fixed set: the models an OpenDesign API key serves, in that list's order, then Codex Image. */
+/** Sort priority for flagship models in menus and Studio pickers (ordering only — never hides live gateway models). */
 const menuOrder = [...openDesignModels.map(model => model.modelId), 'image-generation'];
 export const menuRank = (model: Model) => menuOrder.indexOf(model.provider === 'codex' ? model.modelId : isOpenDesignProvider(model.provider) ? model.modelId : '');
+export function studioModelRank(model: Model): number {
+  if (model.modality === 'image') return familyIndex(model);
+  const rank = menuRank(model);
+  return rank >= 0 ? rank : menuOrder.length;
+}
 export function menuFamilies(models: Model[], providers: ProviderState[]) {
-  return modelFamilies(models.filter(model => menuRank(model) >= 0), providers)
-    .sort((a, b) => Math.min(...a.variants.map(menuRank)) - Math.min(...b.variants.map(menuRank)));
+  return modelFamilies(models, providers)
+    .sort((a, b) => Number(b.ready) - Number(a.ready)
+      || studioModelRank(a.representative) - studioModelRank(b.representative)
+      || Number(isOpenDesignProvider(b.representative.provider)) - Number(isOpenDesignProvider(a.representative.provider))
+      || a.label.localeCompare(b.label));
 }
 
 export function imageMenuModels(models: Model[], providers: ProviderState[]) {

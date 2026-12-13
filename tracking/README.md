@@ -17,10 +17,11 @@ OpenDesign project (420348). Application version and environment remain event
 properties; they do not disable collection. DEV packages retain their separate
 installation/data directories and template routing.
 OM events carry `product=openmotion`; OM reports must filter by that property,
-and shared-project reports must distinguish OM from other products. The project's
-public, write-only token and ingestion host are distributed in
-`shared/tracking-config.json`; it contains no read/admin credentials and is never
-included in the browser bundle. Users do not need to supply a key or opt-in flag.
+and shared-project reports must distinguish OM from other products. Telemetry stays
+disabled by default for open-source and self-hosted deployments unless explicitly
+configured through environment variables (`OPENMOTION_TRACKING_ENABLED=1` with a
+public write-only `phc_` token for PostHog, and/or `OPENMOTION_TRACERT_SPM_A` for
+browser Tracert dual-reporting); no hardcoded project token is bundled in source.
 
 Users can turn collection off in Studio's **Privacy settings → Share usage data**.
 This preference is persisted under the installation's data directory and applies
@@ -118,7 +119,7 @@ correctness incidents and recovery evidence use `incident_confirmed` and
 ## Identity, properties and privacy
 
 `account_sign_in_result` reports each finished OpenDesign connector attempt with
-`source_product=openmotion`, `source_detail=openmotion_editor_login`, and an
+`source_product=openmotion`, `source_detail=openmotion_editor_login` (or one of the `entitlementHookIds` on Web Cloud OIDC callbacks), and an
 `entry_id` / `entry_occurred_at` pair created when the editor starts sign-in.
 Attempts replaced within that sign-in retain the entry pair while their
 `attempt_id` changes. A new explicit sign-in creates a new entry pair. Success
@@ -133,30 +134,57 @@ A `connector_unavailable` failure adds `connector_problem`: `npm_missing` (no np
 was found to install the connector), `install_failed` (npm could not install it)
 or `start_failed` (the installed connector did not run). npm output stays local.
 These fields describe the local OM result; AMR handoff attribution is separate.
+Hosted Studio OIDC results use `entrypoint=api`, `client_type=cloud` and `connector_version=web-oidc` in
+PostHog (matching Tracert's API entrypoint). Historic cloud results used `entrypoint=mcp`; to keep the
+hosted series continuous, query both entrypoints for this cloud connector. Local connector results retain
+`entrypoint=mcp`. Automatic sign-in only forwards the browser tracking device ID when tracking is confirmed enabled
+(in hosted HTML or initialized runtime) and Do Not Track is off; authenticated successes keep their account distinct ID, while anonymous results with a device ID
+use it as their distinct ID. An unavailable device ID retains the existing anonymous fallback.
 
-The account and subscription settings' **Manage subscription** action, and the Free / Go
-plan card's **Upgrade to Plus** action, carry `od_origin=openmotion`,
+Hosted Studio's background OpenDesign session sync (hidden-frame `prompt=none` sign-in on the first signed-out
+page load) reports `source_detail=silent_sync`: `success` when an existing OpenDesign session signed the user in
+(`duration_ms` is the sync time, `is_new_user` marks a first Studio account), `cancelled` with
+`cancel_source=silent_sync` when the browser had no usable OpenDesign session, and `failure` with
+`web_failed_stage` otherwise. Verified interactive cancellations use `cancel_source=browser`. Client-side 5-second timeouts are not
+reported by this server event.
+
+`entitlement_refresh_result` reports Studio's automatic `account/summary?refresh=true` sync when the user returns to the window after opening an external Pricing/Upgrade/Black Friday flow (`outcome`: `success` | `failure`, optional `hook_id`, `entry_id`, `plan_before`, `plan_after`, plus optional monetization attribution fields `model_id`, `model_provider`, `modality`, `studio_id`, `scene_id`, `gate_reason`, `user_plan`). Unavailable billing responses and placeholder plans (`cloud`/`unknown`) report `outcome=failure` without `plan_after`. Inline monetization gates (`FreePlanGenerationGate`, `InsufficientBalanceFailureGate`) also report `surface_view` (`area=entitlement_gate`, `element=banner`) with a fresh `entry_id` and the same attribution fields, joining the impression, click, modal (`area=entitlement_modal`), Pricing handoff, and checkout-return refresh; subsequent clicks rotate `entry_id` so each Pricing visit keeps a unique `od_entry_id`.
+
+The account and subscription settings' **Manage subscription** action, the Free / Go
+plan card's **Upgrade to Plus** action, and the console-aligned plan-usage card's
+**Go to console**, **Upgrade**, and **Top up** actions carry `od_origin=openmotion`,
 `od_entry_source=openmotion_manage_subscription`, and a fresh `od_entry_id` / UTC
 `od_entry_at` for each click. The local service builds that page address and opens it in the
-system browser through a one-time account intent (`/login?intentId=…`) when it can. The two actions share that registered entry
-source; their `ui_click` elements (`manage_subscription` and `view_plans`) tell them apart.
+system browser through a one-time account intent (`/login?intentId=…`) when it can (or routes
+signed-in OIDC web clicks through `/auth/upgrade-handoff` when enabled). These settings actions
+share that registered entry source; their `ui_click` elements (`manage_subscription`,
+`view_plans`, `open_console`, and `recharge`) tell them apart (with `view_plans` also carrying
+`campaign_id=black_friday_2026` during the Black Friday window). Each of these clicks, and the
+**Upgrade to Plus** `view_plans` click on the empty model catalog (`area=provider_detail`), also sends
+`entry_id`, equal to the `od_entry_id` of the address that click opens, so the click joins the Pricing
+visit and payment AMR attributes to it.
 A dedicated upgrade source needs AMR to register it first. The page address
 retains `billing=plan` and contains no account, installation or credential data.
 AMR must accept the OpenMotion origin and entry source in its attribution
 validation before these parameters can reach its subscription/payment events.
 
-The Black Friday banner above the application header and the header **Pricing** entry link to the
-website Pricing page (`open-design.ai/[zh/]pricing/`) with `od_origin=openmotion`,
-`od_entry_source=openmotion_manage_subscription` (the OpenMotion source AMR already accepts; an unregistered
-source would drop the whole attribution), a fresh `od_entry_id` / UTC `od_entry_at` per
-click, and `utm_source=openmotion`, `utm_medium=banner|header`, `utm_campaign=black_friday_2026`. The
-Pricing page keeps an inbound `od_entry_id` / `od_entry_source` as the first touch through checkout.
-OpenMotion reports `surface_view` (`area=campaign_banner`, `element=banner`) once per page load while the
-banner is shown, and `ui_click` for `claim_offer` and `close_banner` (`area=campaign_banner`) and
-`open_pricing` (`area=header`), each with `campaign_id=black_friday_2026`. The two link clicks also send
-`entry_id`, equal to that click's `od_entry_id`, so a click joins the Pricing visit and payment. `utm_medium`
-and the click's `element` tell the banner and the header entry apart; dedicated entry sources need AMR to register
-them first.
+The Black Friday banner above the application header, the Explore Black Friday hero, model hub promo pills,
+and the header **Pricing** entry link to the website Pricing page (`open-design.ai/[zh/]pricing/`) with
+`od_origin=openmotion`, `od_entry_source=openmotion_manage_subscription` (the OpenMotion source AMR already
+accepts; an unregistered source would drop the whole attribution), a fresh `od_entry_id` / UTC `od_entry_at`
+per click, and `utm_source=openmotion`, `utm_medium=banner|hero|model_hub|header`,
+`utm_campaign=black_friday_2026`. The Pricing page keeps an inbound `od_entry_id` / `od_entry_source` as the
+first touch through checkout. OpenMotion reports `surface_view` (`area=campaign_banner`, `element=banner`,
+`hook_id=bf_banner|bf_hero`) once per page load while each campaign banner or Explore hero is shown, `surface_view`
+(`area=campaign_banner`, `element=modal`, `hook_id=bf_modal_image` for the flagship game-asset image Black Friday modal,
+with `bf_modal_discount` and `bf_banner` retained for QA preview overrides via `?bf_modal_variant=`), and
+`ui_click` for `claim_offer` and `close_banner` (`area=campaign_banner`, `hook_id=bf_banner|bf_modal_image|bf_modal_discount|bf_hero`),
+`claim_offer` on model hub promo pills (`page_name=model_hub`, `area=hub_hero`, `hook_id=bf_hub`), and
+`open_pricing` (`area=header`, `hook_id=header_pricing`), each with `campaign_id=black_friday_2026` during
+the campaign window. Pricing clicks also send `entry_id`, equal to that click's `od_entry_id`, and trigger
+checkout-return `entitlement_refresh_result` with the matching `hook_id` and `entry_id` when the window
+regains focus. `utm_medium`, `hook_id`, and the click's `area`/`element` tell each entry apart; dedicated
+entry sources need AMR to register them first.
 The campaign shows from 2026-11-21 18:00 until 2026-12-05 00:00 Beijing time. Outside that window the banner is hidden,
 the Pricing entry has no badge, links omit `utm_campaign` and clicks omit `campaign_id`. A dismissed banner stays
 hidden for the rest of the visitor's local day and returns the next day.
@@ -284,7 +312,7 @@ and [DSH's client declaration](https://github.com/deepseek-ai/deepseek-harness/b
 
 ## Brand-story discovery and reuse
 
-The opt-in `brandStoriesPreview=1` template-library surface reuses the existing
+The brand-story template-library surface reuses the existing
 Studio transport, closed registry and installation-wide privacy controls. It does
 not add an SDK, identity, endpoint or automatic production-statistics refresh.
 `template_series_*` areas describe curated template brand series; they are distinct
@@ -430,24 +458,33 @@ backend/data directory. Deterministic coverage lives in
   Motion, Design and Cinema Studio template landings and the Design image, Cinema and Sound forms (`page_name=creative_studio`, with `studio_id`,
   `scene_id` and `landing`) and a model overview (`model_overview`). Filter and tab
   changes inside Explore are clicks, not further views. Clicks use areas `creative_nav` (reported with the page
-  the navigation is shown on), `explore_tabs`, `explore_spotlight`, `explore_featured`, `explore_feed`,
-  `explore_collection`, `capability_index`, `studio_bar` and `model_overview`. A generation submitted from a
+  the navigation is shown on, including `open_external` with `nav_target` in `['nano3', 'happywan']` and `in_overflow`), `explore_tabs`, `explore_spotlight`, `explore_featured`, `explore_feed`,
+  `explore_collection`, `capability_index`, `studio_bar` and `model_overview`. Each `creative_nav` click and every
+  creative `page_view` also carries `nav_layout` (`top` for the top tab bar, `sidebar` for the app sidebar), the
+  primary navigation the build renders, so the two layouts can be compared. A generation submitted from a
   Studio form reports `asset_generation_submit_result` with `page_name=creative_studio` and the Studio, scene
-  and model (`model_provider` + `model_id` split from the catalogue key; custom providers send neither). Other destinations are catalogue ids accepted only as `slug`s;
+  and model (`model_provider` + `model_id` split from the catalogue key; custom providers send neither); when
+  the submission came directly from a curated model hub template remix, it also carries `hub_id`,
+  `template_id` and `prompt_edited` (and consumes the draft attribution on success or prompt reset so later
+  unrelated prompts are not misattributed). Other destinations are catalogue ids accepted only as `slug`s;
   prompts, example copy and model labels are never fields. The Design Studio template landing reports
   `studio_id=design, landing=true`. Category changes report `studio_bar/scene_tab` with `scene_id` and template
   opens report `studio_bar/open_template` with both `scene_id` and `template_id`.
   The Motion Studio banner's editor button reports `studio_bar/open_editor` with `studio_id=motion`.
   The Motion Studio template shelf reuses `studio_bar/category_select`, `load_more`, `view_all_templates`
-  and `open_template`. Explore Design template cards and their Try buttons report `explore_collection/open_template`
+  and `open_template`; the shelf loads its next batch automatically when scrolled near the end, and `load_more` reports each such batch. Explore Design template cards and their Try buttons report `explore_collection/open_template`
   with their Design scenario and template IDs.
   The Explore banner's editor button retains `explore_spotlight/slide_action` for the first Motion slide.
   A Cinema template card uses `studio_bar/try_prompt` with its `template_id`, `scene_id` and zero-based `position`.
   Opening a template prepares a draft. Generation submission is counted separately.
 - Model hubs (`page=model-hub`): one `page_view` with `page_name=model_hub`, `hub_id` and `signed_in` once the
-  sign-in state is known; clicks in areas `hub_header`, `hub_hero`, `hub_videos`, `hub_video_detail` and
-  `hub_availability` carry `hub_id`, `hub_video_id` (catalogue id), `signed_in` and, for scene filters, a
-  `filter_value` slug. Video titles, creators, post links and search text are never fields.
+  sign-in state is known; showcase cards emit qualified `surface_view` (`area=hub_videos`, `element=card`,
+  `hub_id`, `template_id`, zero-based `position`, `signed_in`, `filter_value`) once at least half visible for
+  one unbroken second per result set. Clicks in areas `hub_header`, `hub_hero`, `hub_videos`,
+  `hub_video_detail` and `hub_availability` carry `hub_id`, `hub_video_id` or `template_id` (catalogue id),
+  `signed_in`, and where applicable `position`, `filter_value`, `prompt_edited`, `copy_status`, `campaign_id`,
+  `hook_id` and `entry_id` (`open_detail`, `category_select`, `copy_prompt`, `start_use`, `open_in_studio`,
+  `claim_offer`). Video titles, creators, post links, prompts and search text are never fields.
 - The template gallery shared with the website (`web/template-gallery.ts`, shown in the
   connection dialog):
   copy click and the actual copy result, preview open, use, category change and
@@ -541,6 +578,19 @@ backend/data directory. Deterministic coverage lives in
   `manual_fallback_shown`, and editable-project preparation reports `open_edit`.
   The isolated local review entry disables collection without removing those
   instrumentation calls. Project/source continuation remains a separate gap.
+  When a settled template search returns zero templates and matching Skills are
+  recommended, `surface_view` with `area=template_zero_result_skills` and
+  `element=skill_fallback` is emitted once per `result_set_id` (deduplicated per
+  result set so rerenders do not double-count impressions) carrying `result_count`
+  and list context; clicking a recommended Skill reports `ui_click` with
+  `area=template_zero_result_skills`, `element=open_skill_fallback`, `skill_id`,
+  `skill_category`, `position` (1-based) and list context. Across
+  `template_instruction_copy_result`, `template_search_handoff_result`,
+  `skill_instruction_copy_result` and `brand_kit_instruction_copy_result`, an
+  optional `copy_method` distinguishes how a `clipboard_written` copy succeeded:
+  `clipboard_api` when `navigator.clipboard.writeText` wrote directly, or
+  `exec_command` when the dialog-aware `document.execCommand('copy')` fallback
+  wrote it; `copy_method` is omitted when manual fallback or failure occurred.
 
 The adapter preserves fixed actions, counts, booleans and safe catalog/control
 identifiers. It drops messages/stacks, file paths, selectors, composition/block

@@ -1,3 +1,4 @@
+import { importLocaleChunk } from './importLocaleChunk';
 import { knownMessageDeltas, legacyZhReverse } from 'virtual:openmotion-i18n/meta';
 import {
   NON_ENGLISH_LOCALES,
@@ -26,21 +27,6 @@ const knownKeyHashSet = (() => {
 const loadedDictionaries: Partial<Record<NonEnglishLocale, Readonly<Record<string, Message>>>> = {};
 const pendingLoads = new Map<NonEnglishLocale, Promise<void>>();
 const reverseIndexes: Partial<Record<NonEnglishLocale, Map<string, string>>> = {};
-
-async function importLocaleChunk(locale: NonEnglishLocale): Promise<Readonly<Record<string, Message>>> {
-  switch (locale) {
-    case 'zh-CN': return (await import('virtual:openmotion-i18n/locale/zh-CN')).default;
-    case 'ja': return (await import('virtual:openmotion-i18n/locale/ja')).default;
-    case 'ko': return (await import('virtual:openmotion-i18n/locale/ko')).default;
-    case 'de': return (await import('virtual:openmotion-i18n/locale/de')).default;
-    case 'fr': return (await import('virtual:openmotion-i18n/locale/fr')).default;
-    case 'ru': return (await import('virtual:openmotion-i18n/locale/ru')).default;
-    case 'es': return (await import('virtual:openmotion-i18n/locale/es')).default;
-    case 'pt-BR': return (await import('virtual:openmotion-i18n/locale/pt-BR')).default;
-    case 'it': return (await import('virtual:openmotion-i18n/locale/it')).default;
-    case 'tr': return (await import('virtual:openmotion-i18n/locale/tr')).default;
-  }
-}
 
 export function isLocaleLoaded(locale: Locale): boolean {
   return locale === 'en' || Boolean(loadedDictionaries[locale]);
@@ -128,12 +114,13 @@ export function sourceMessage(message: string, locale: Locale = 'zh-CN'): string
   return message;
 }
 
-export function translate(locale: Locale, message: string, values: MessageValues = {}): string {
+export function translate(locale: Locale, message: string, values: MessageValues = {}, context?: string): string {
   // Prism returns a legacy Chinese warning followed by an untouched diagnostic.
   const warningPrefix = '模板更新失败，使用已缓存目录：';
   if (message.startsWith(warningPrefix)) return translate(locale, 'Template update failed; using cached catalogue: {message}', { message: message.slice(warningPrefix.length) });
   message = sourceMessage(message, locale);
-  const value = locale === 'en' ? undefined : loadedDictionaries[locale]?.[message];
+  const dictionary = locale === 'en' ? undefined : loadedDictionaries[locale];
+  const value = (context ? dictionary?.[`${message} (${context})`] : undefined) ?? dictionary?.[message];
   const category = typeof values.count === 'number' ? pluralRules[locale].select(values.count) : 'other';
   let text = typeof value === 'string' ? value : value?.[category] ?? value?.other ?? message;
   if (locale === 'en' && category === 'one') text = singular[message] ?? text;

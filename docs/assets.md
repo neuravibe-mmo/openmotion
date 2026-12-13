@@ -30,7 +30,7 @@ Model Gateway keeps the existing credentials, providers, OpenDesign account conn
 | `update` | Rename, trash/restore, or select an existing currentVersionId |
 | `generate` | Explicit model, modality, prompt, stable requestId and optional parameters/references; returns a job |
 | `jobs`, `status`, `cancel` | Observe or cancel original library and new project generation jobs; no implicit retries |
-| `retry_save` | Original jobId and stable requestId; save retained local outputs only when savePending is true, without invoking a provider |
+| `retry_save` | Original jobId and stable requestId; save existing outputs when savePending is true, without submitting another generation |
 | `resume` | Original jobId and stable requestId; recheck an eligible failed Cloud task without uploading or submitting generation again |
 | `import_to_project` | Explicit projectId, assetId, versionId and requestId; ordinary project import/history protection, no timeline placement |
 
@@ -49,7 +49,7 @@ Call `openmotion_assets_use` with `action: "read"`, `assetId` and `versionId`. `
 
 HTTP returns version metadata, measured preview metadata and typed `content`. Stdio MCP and WebMCP return the same media in native image/audio content blocks and keep base64 out of `structuredContent` and its text summary. The embedded Codex runner forwards image/audio data URLs using its app-server content types and persists only metadata, never media base64, in tool messages. Host support determines whether media can actually be interpreted or played; a successful read is not evidence of human listening or visual acceptance.
 
-Both names are registered, so the public profile has twenty-two names for twenty-one domain capabilities (including four Design Studio HTML tools). The tool-wide annotation remains `readOnlyHint:false` because other actions modify state or generate media. New calls do not silently fall back to an older authority that advertises only the old contract; refresh/upgrade discovery and the owning backend together when needed, preserving workspace data and active jobs.
+Both names are registered, so the public profile has twenty-three names for twenty-two domain capabilities (including the read-only OpenGame catalog `opendesign_catalog` and four Design Studio HTML tools). The tool-wide annotation remains `readOnlyHint:false` because other actions modify state or generate media. New calls do not silently fall back to an older authority that advertises only the old contract; refresh/upgrade discovery and the owning backend together when needed, preserving workspace data and active jobs.
 
 ## Conversations
 
@@ -69,6 +69,6 @@ See [generation options](generation-options.md) for the shared Studio/MCP parame
 
 ## Original Cloud task recovery
 
-Use resume with the original jobId and a stable requestId to check a failed/interrupted Cloud task with a known remoteId, without uploading inputs or submitting another paid generation. Cancelled jobs and confirmed remote failures cannot resume. Use retry_save only for retained local outputs (savePending); regeneration is a separate paid request requiring authorization. Studio offers Check original task on eligible failed jobs. Reference counts follow the selected model before any reference file is read; there is no fixed library count ceiling. Local Codex/account editing remains one image, video remains one first frame, and project referenceAsset remains image-only.
+Use resume with the original jobId and a stable requestId to check a failed/interrupted Cloud task with a known remoteId, without uploading inputs or submitting another paid generation. Cancelled jobs, confirmed remote failures and failed Cloud audio tasks cannot resume. Use retry_save when savePending is true. Cloud save retries retrieve the original result while it is available from the gateway. Studio offers Retry saving for these jobs and Check original task for eligible interrupted jobs. Regeneration is a separate paid request requiring authorization. Reference counts follow the selected model before any reference file is read; there is no fixed library count ceiling. Local Codex/account editing remains one image, video remains one first frame, and project referenceAsset remains image-only.
 
 Cloud tasks keep bounded read retries (five attempts) and local timeouts (30 minutes for video, 15 for other media). Interrupted tasks remain failed until explicitly resumed; reconnection never retries upload or generation POSTs. Status and generated asset versions preserve bounded, redacted structured result metadata. Confirmed remote failures retain short error codes and retryable flags and cannot resume, even if the provider labels them retryable. Every returned output is saved with existing media validation. Non-empty parameters.images selects image edits; combining it with pinned local references is rejected before submission.

@@ -4,6 +4,7 @@
 import { slug } from '../../../tracking/core.ts';
 import { providerSetupEntries, type ProviderSetupEntry } from '../../../tracking/events.ts';
 import type { BrandKit } from '../../../shared/brand-kit';
+import type { CopyMethod } from '../utils/clipboard';
 import type { MotionSkill, SkillParameters } from './skillCatalog';
 import { embeddedView, newTrackingId, optionId, searchKeyword, send, slugField, type Fields, modelFields } from './reporting';
 
@@ -42,10 +43,10 @@ export function reportSkillCardOpened(skill: MotionSkill, position: number, sear
 export function reportSkillDetailShown(skill: MotionSkill, detailViewId: string) {
   send('surface_view', { ...skills, area: 'skill_detail', element: 'detail', ...skillFields(skill), detail_view_id: detailViewId });
 }
-export function reportSkillDetailClick(skill: MotionSkill, element: Extract<Click['element'], 'copy_instruction' | 'open_command' | 'view_source' | 'close_detail'>,
-  detailViewId: string | undefined, copyAttemptId?: string) {
+export function reportSkillDetailClick(skill: MotionSkill, element: Extract<Click['element'], 'copy_instruction' | 'open_command' | 'view_source' | 'close_detail' | 'toggle_options' | 'toggle_instruction'>,
+  detailViewId: string | undefined, copyAttemptId?: string, expanded?: boolean) {
   send('ui_click', { ...skills, area: 'skill_detail', element, ...skillFields(skill), ...(detailViewId ? { detail_view_id: detailViewId } : {}),
-    ...(copyAttemptId ? { copy_attempt_id: copyAttemptId } : {}) });
+    ...(copyAttemptId ? { copy_attempt_id: copyAttemptId } : {}), ...(expanded === undefined ? {} : { expanded }) });
 }
 export function reportSkillCommandCopyClicked(skill: MotionSkill, detailViewId: string | undefined, copyAttemptId: string) {
   send('ui_click', { ...skills, area: 'skill_command', element: 'copy_command', ...skillFields(skill), copy_attempt_id: copyAttemptId,
@@ -53,10 +54,10 @@ export function reportSkillCommandCopyClicked(skill: MotionSkill, detailViewId: 
 }
 /** Only `clipboard_written` is a successful copy; showing the text for a manual copy is not. The brief is reduced to its choices. */
 export function reportSkillCopyResult(skill: MotionSkill, surface: 'instruction' | 'command', status: 'clipboard_written' | 'manual_fallback_shown',
-  copyAttemptId: string, parameters: SkillParameters, detailViewId: string | undefined) {
+  copyAttemptId: string, parameters: SkillParameters, detailViewId: string | undefined, copyMethod?: CopyMethod) {
   if (!slug.test(skill.id)) return;
   send('skill_instruction_copy_result', { ...skills, skill_id: skill.id, skill_category: skillCategoryId(skill.category), copy_surface: surface, copy_status: status,
-    copy_attempt_id: copyAttemptId, duration_seconds: parameters.duration, aspect_ratio: parameters.aspect,
+    ...(copyMethod ? { copy_method: copyMethod } : {}), copy_attempt_id: copyAttemptId, duration_seconds: parameters.duration, aspect_ratio: parameters.aspect,
     has_subject: parameters.subject.trim().length > 0, has_style: parameters.style.trim().length > 0, media_required: Boolean(skill.media),
     ...(detailViewId ? { detail_view_id: detailViewId } : {}) });
 }
@@ -102,8 +103,8 @@ export function reportBrandDetailClick(kit: Pick<BrandKit, 'catalogId'>, element
   detailViewId: string | undefined, attempt: { copy_attempt_id?: string; download_attempt_id?: string } = {}) {
   send('ui_click', { ...brandPage, area: 'brand_detail', element, ...brandFields(kit), ...attempt, ...(detailViewId ? { detail_view_id: detailViewId } : {}) });
 }
-export function reportBrandCopyResult(kit: Pick<BrandKit, 'catalogId'>, status: 'clipboard_written' | 'failed', copyAttemptId: string, detailViewId: string | undefined) {
-  send('brand_kit_instruction_copy_result', { ...brandPage, ...brandFields(kit), copy_status: status, copy_attempt_id: copyAttemptId,
+export function reportBrandCopyResult(kit: Pick<BrandKit, 'catalogId'>, status: 'clipboard_written' | 'failed', copyAttemptId: string, detailViewId: string | undefined, copyMethod?: CopyMethod) {
+  send('brand_kit_instruction_copy_result', { ...brandPage, ...brandFields(kit), copy_status: status, ...(copyMethod ? { copy_method: copyMethod } : {}), copy_attempt_id: copyAttemptId,
     ...(detailViewId ? { detail_view_id: detailViewId } : {}) });
 }
 /** `browser_save_requested` means the ZIP was handed to the browser; nothing confirms the file reached disk. */
@@ -159,11 +160,14 @@ export function reportAssetsClick(area: AssetClickArea, element: Click['element'
 }
 /** `studio` is the Design, Cinema or Sound Studio form the generation was submitted from, as catalogue ids. */
 export function reportAssetGenerationSubmit(modality: unknown, outcome: 'success' | 'failure', referenceCount: number, newVersion: boolean,
-  studio?: { studio: string; scene: string; model?: string }) {
+  studio?: { studio: string; scene: string; model?: string },
+  source?: { hubId?: string; templateId?: string; promptEdited?: boolean }) {
   const field = modalityField(modality);
   if (!field.modality) return;
   send('asset_generation_submit_result', { ...(studio ? { page_name: 'creative_studio' as const, ...slugField('studio_id', studio.studio), ...slugField('scene_id', studio.scene),
-    ...modelFields(studio.model) } : assetsPage), modality: field.modality, outcome, reference_count: referenceCount, new_version: newVersion });
+    ...modelFields(studio.model) } : assetsPage), modality: field.modality, outcome, reference_count: referenceCount, new_version: newVersion,
+    ...slugField('hub_id', source?.hubId), ...slugField('template_id', source?.templateId),
+    ...(source?.promptEdited === undefined ? {} : { prompt_edited: source.promptEdited }) });
 }
 /** Which change an asset write made: only the kind of change, never the new name. */
 export function assetUpdateAction(changes: Record<string, unknown>): Fields<'asset_update_result'>['action'] {
@@ -207,7 +211,7 @@ export function reportSettingsPageView(section: SettingsSectionField, hasProject
   send('page_view', { ...settingsPage, ...shell(hasProject), settings_section: section, ...(entry ? { entry_from: entry } : {}) });
 }
 export function reportSettingsClick(area: SettingsClickArea, element: Click['element'],
-  fields: Pick<Click, 'settings_section' | 'expanded' | 'position'> & { provider?: { id: string; custom?: boolean; protocol?: string }; agent?: string } = {}) {
+  fields: Pick<Click, 'settings_section' | 'expanded' | 'position' | 'campaign_id' | 'entry_id' | 'hook_id'> & { provider?: { id: string; custom?: boolean; protocol?: string }; agent?: string } = {}) {
   const { provider, agent, ...rest } = fields;
   const entry = settingsEntryFrom();
   send('ui_click', { ...settingsPage, area, element, ...rest, ...(entry ? { entry_from: entry } : {}), ...(provider ? providerFields(provider) : {}), ...slugField('agent_id', agent) });

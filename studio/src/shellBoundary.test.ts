@@ -113,6 +113,14 @@ function collectStaticImportGraph(entryFile: string): {
 }
 
 describe("Studio entry shell dependency boundary", () => {
+  it("keeps early Explore discovery independent of React, the page and the routing catalog", () => {
+    const graph = collectStaticImportGraph(path.resolve(studioSrcDir, "startStudio.ts"));
+    for (const file of ["main.tsx", "motion/ExploreStudios.tsx", "router/lazyPages.ts", "../../shared/studio-catalog.ts"]) {
+      expect(graph.files.has(path.resolve(studioSrcDir, file)), file).toBe(false);
+    }
+    expect(graph.externals.has("react")).toBe(false);
+  });
+
   it("keeps @hyperframes/parsers barrel, heavy editor helpers, and lazy workspace pages out of main.tsx static graph", () => {
     const mainEntry = path.resolve(studioSrcDir, "main.tsx");
     const graph = collectStaticImportGraph(mainEntry);
@@ -131,12 +139,27 @@ describe("Studio entry shell dependency boundary", () => {
       "acorn",
       "cssomnom",
       "linkedom",
+      "@mcp-b/global",
     ];
     for (const pkg of forbiddenExternals) {
       expect(graph.externals.has(pkg), `main.tsx must not statically import ${pkg}`).toBe(false);
     }
+    const hyperframesImports = [...graph.externals].filter((pkg) => pkg.startsWith("@hyperframes/"));
+    expect(hyperframesImports, `main.tsx must not statically import @hyperframes/* runtime packages`).toEqual([]);
 
     const forbiddenEditorModules = [
+      "motion/MotionStudioHost.tsx",
+      "motion/WorkspaceSearchResults.tsx",
+      "motion/ImageMegaMenu.tsx",
+      "motion/VideoMegaMenu.tsx",
+      "motion/AudioNavMenu.tsx",
+      "motion/ScenarioMegaMenu.tsx",
+      "motion/skillCatalog.ts",
+      "motion/model-hubs/gemini-4/videos.json",
+      "../../shared/black-friday-references.json",
+      "player/store/playerStore.ts",
+      "player/lib/thumbnailPageLifecycle.ts",
+      "webmcp/polyfill.ts",
       "utils/sourcePatcher.ts",
       "utils/studioHelpers.ts",
       "i18n/sourceCatalog.ts",
@@ -171,6 +194,20 @@ describe("Studio entry shell dependency boundary", () => {
     const graph = collectStaticImportGraph(breadcrumb);
     expect(graph.files.has(path.resolve(studioSrcDir, "motion/settingsMeta.ts"))).toBe(true);
     expect(graph.files.has(settingsCenter)).toBe(false);
+  });
+
+  it("keeps ExploreStudios decoupled from heavy ModelHub showcase catalogs", () => {
+    const explore = path.resolve(studioSrcDir, "motion/ExploreStudios.tsx");
+    const graph = collectStaticImportGraph(explore);
+    expect(graph.files.has(path.resolve(studioSrcDir, "motion/ExploreBlackFridayHero.tsx"))).toBe(false);
+    expect(graph.files.has(path.resolve(studioSrcDir, "motion/ExploreBlackFridaySpotlight.tsx"))).toBe(true);
+    for (const heavyModule of [
+      "motion/modelHubs.ts",
+      "motion/gemini4Videos.ts",
+      "motion/model-hubs/curatedCases.ts",
+    ]) {
+      expect(graph.files.has(path.resolve(studioSrcDir, heavyModule)), `ExploreStudios must not statically import ${heavyModule}`).toBe(false);
+    }
   });
 
   it("captures side-effect imports and resolves bundler .js -> .ts/.tsx specifiers", () => {
@@ -230,6 +267,10 @@ describe("workspace route registry", () => {
     const cinemaLanding = readWorkspacePage("?page=cinema");
     expect(resolveActiveWorkspaceRoute(cinemaLanding, { templatesPage: false, standaloneMcp: false }).id).toBe("cinema");
     expect(resolveRouteArrival(cinemaLanding, false)).toBe("cinema");
+
+    const gameStudio = readWorkspacePage("?page=game");
+    expect(resolveActiveWorkspaceRoute(gameStudio, { templatesPage: false, standaloneMcp: false }).id).toBe("game");
+    expect(resolveRouteArrival(gameStudio, false)).toBe("game");
 
     const editor = readWorkspacePage("?project=project", "#project/project");
     expect(resolveActiveWorkspaceRoute(editor, { templatesPage: false, standaloneMcp: false }).id).toBe("editor");

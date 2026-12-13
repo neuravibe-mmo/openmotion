@@ -34,7 +34,7 @@ The [native engine boundary](../skills/openmotion-production/references/native.m
 
 Director and its existing quality references now cover concrete visual events, joint material/motion design, recognizable action windows, representative prototypes and reuse of accepted implementations. Shared intake/runtime guidance covers scoped material acquisition; edit and verification own timing-evidence invalidation and evidence classification. No Skill, Resource section, public Tool or media service is added.
 
-The current five-route video contract with twenty-two registered Tool names (one compatibility alias and four Design Studio HTML tools), editor-first handoff, requested-export behavior and distribution layout remain active alongside the supporting `openmotion-media` and `openmotion-design` Skills. This guidance does not establish cross-task creative reliability or native audiovisual model-review capability. See [the director guide](openmotion-director.md). Version-specific statements below describe their historical snapshots.
+The current five-route video contract with twenty-three registered Tool names (one compatibility alias, the read-only OpenGame catalog `opendesign_catalog` and four Design Studio HTML tools), editor-first handoff, requested-export behavior and distribution layout remain active alongside the supporting `openmotion-media` and `openmotion-design` Skills. This guidance does not establish cross-task creative reliability or native audiovisual model-review capability. See [the director guide](openmotion-director.md). Version-specific statements below describe their historical snapshots.
 
 ## Reference reconstruction guidance
 
@@ -46,7 +46,7 @@ Before material grouping, the recreation guidance distinguishes object motion, i
 
 ## Primary installation Skill
 
-[openmotion](https://github.com/nexu-io/openmotion/blob/main/skills/openmotion/SKILL.md) is the standalone GitHub/Skills CLI entry for setup and first use. It reuses a connected workspace or follows the maintained source installation guide, then reads the matching specialist through installed files or MCP resources. It does not introduce a sixth creative workflow or require already-selected specialists to return through a router. The bootstrap Skill is discoverable in the source plugin and on GitHub; runtime distributions retain their existing specialist list. It is installed separately through the official Skills CLI rather than copied into npm-owned workflow directories.
+[openmotion](https://github.com/nexu-io/openmotion/blob/main/skills/openmotion/SKILL.md) is the standalone GitHub/Skills CLI entry for setup and first use. It reuses a connected workspace or follows the maintained [Cloud MCP connection guide](install.md), then reads the matching specialist through installed files or MCP resources. It does not introduce a sixth creative workflow or require already-selected specialists to return through a router. The bootstrap Skill is discoverable in the source plugin and on GitHub; runtime distributions retain their existing specialist list. It is installed separately through the official Skills CLI rather than copied into npm-owned workflow directories.
 
 ## 职责与入口
 
@@ -223,4 +223,4 @@ The MCP `initialize` instructions and the `openmotion_list_skills` description c
 
 ## Game Studio
 
-`openmotion-game` is a supporting route for playable web games, independent of the five video routes. Read `openmotion://workflow/game/start` or [the Skill](../skills/openmotion-game/SKILL.md). It interviews for missing multiplayer/publication decisions, proposes one style formula, writes local source through seven game MCP tools, validates and play-tests, then publishes to the local market when authorized. Optional generated art requires discovered model support and explicit spending approval. Rooms use server-authoritative deterministic logic; publication is local, with no hosted deployment.
+`openmotion-game` is the complete 21-section route for playable 2D, 3D, and 9:16 browser games (including Playable Ads, WeChat Mini Game porting, and TapTap H5 packaging), independent of the five video routes. Read `opendesign://workflow/game/start` or [the Skill](../skills/openmotion-game/SKILL.md). It supports seamless dual-mode execution: in Stage 1 Cloud MCP mode, local Agents pull official templates/kits, free 2D/3D assets, and cloud multimodal art/audio/video (downloading each generated file locally with relative paths) while developing, verifying, and previewing inside the user's local workspace using the fast-to-first-play path (10s template copy instant play + whitebox prototype preview first); in Stage 2 Cloud-Hosted mode, it automatically switches to hosted Shelf/sandbox game tools when exposed in `tools/list`.

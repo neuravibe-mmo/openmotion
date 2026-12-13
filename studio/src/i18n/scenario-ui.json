@@ -265,7 +265,7 @@
     "Generate an outline or write your spoken script here.": "在此生成大纲或直接编写口播脚本。",
     "Generate background music or voiceover, or upload an audio track.": "生成背景音乐或旁白配音，也可以上传本地音轨。",
     "Generate clip": "生成视频片段",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "最多使用 5 张参考图生成一致的角色画面，或上传自有照片。",
+    "Generate consistent character frames from reference photos, or upload your own.": "使用参考照片生成一致的角色画面，或上传你自己的照片。",
     "Generate or upload cover stills to complement the coded animation.": "生成或上传封面静帧，配合代码动画使用。",
     "Generate or upload key storyboard frames to anchor the motion film.": "生成或上传关键分镜帧，为动效成片锚定视觉风格。",
     "Generate script outline": "生成脚本大纲",
@@ -927,7 +927,9 @@
     "Design via MCP": "通过 MCP 设计",
     "Write via MCP": "通过 MCP 撰写",
     "Write script via MCP": "通过 MCP 写脚本",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "初始页面已创建，但有 {count} 张已关联的图片未能自动嵌入。"
+    "Starter page created, but {count} attached image(s) could not be embedded.": "初始页面已创建，但有 {count} 张已关联的图片未能自动嵌入。",
+    "Workflows are coming in Phase 2.": "工作流将在第二阶段上线。",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "场景工作流计划在 OpenMotion Cloud 第二阶段提供。"
   },
   "ja": {
     "Supported formats \u00b7 {formats}": "対応形式 · {formats}",
@@ -1195,7 +1197,7 @@
     "Generate an outline or write your spoken script here.": "ここでアウトラインを生成するか、読み上げ台本を入力してください。",
     "Generate background music or voiceover, or upload an audio track.": "BGM やナレーションを生成するか、音声トラックをアップロードします。",
     "Generate clip": "クリップを生成",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "最大 5 枚の参照写真で一貫したキャラクター画像を生成するか、独自画像をアップロードします。",
+    "Generate consistent character frames from reference photos, or upload your own.": "参照写真から一貫したキャラクター画像を生成するか、自分の写真をアップロードします。",
     "Generate or upload cover stills to complement the coded animation.": "コードアニメーションを引き立てるカバー静止画を生成またはアップロードします。",
     "Generate or upload key storyboard frames to anchor the motion film.": "モーション映像の軸となる主要絵コンテフレームを生成またはアップロードします。",
     "Generate script outline": "台本アウトラインを生成",
@@ -1857,7 +1859,9 @@
     "Design via MCP": "MCP でデザイン",
     "Write via MCP": "MCP で執筆",
     "Write script via MCP": "MCP で台本を作成",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "スターターページを作成しましたが、添付画像 {count} 件を埋め込めませんでした。"
+    "Starter page created, but {count} attached image(s) could not be embedded.": "スターターページを作成しましたが、添付画像 {count} 件を埋め込めませんでした。",
+    "Workflows are coming in Phase 2.": "ワークフローはフェーズ 2 で提供予定です。",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "シナリオワークフローは OpenMotion Cloud のフェーズ 2 で提供予定です。"
   },
   "ko": {
     "Supported formats \u00b7 {formats}": "지원 형식 · {formats}",
@@ -2125,7 +2129,7 @@
     "Generate an outline or write your spoken script here.": "여기서 개요를 생성하거나 음성 대본을 직접 작성하세요.",
     "Generate background music or voiceover, or upload an audio track.": "배경 음악이나 내레이션을 생성하거나 오디오 트랙을 업로드하세요.",
     "Generate clip": "클립 생성",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "최대 5장의 참조 사진으로 일관된 캐릭터 프레임을 생성하거나 직접 업로드하세요.",
+    "Generate consistent character frames from reference photos, or upload your own.": "참조 사진으로 일관된 캐릭터 프레임을 생성하거나 직접 업로드하세요.",
     "Generate or upload cover stills to complement the coded animation.": "코드 애니메이션을 보완할 커버 스틸 이미지를 생성하거나 업로드하세요.",
     "Generate or upload key storyboard frames to anchor the motion film.": "모션 필름의 기준이 될 핵심 스토리보드 프레임을 생성하거나 업로드하세요.",
     "Generate script outline": "대본 개요 생성",
@@ -2787,7 +2791,9 @@
     "Design via MCP": "MCP로 디자인",
     "Write via MCP": "MCP로 작성",
     "Write script via MCP": "MCP로 스크립트 작성",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "스타터 페이지가 생성되었지만 첨부된 이미지 {count}개를 삽입하지 못했습니다."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "스타터 페이지가 생성되었지만 첨부된 이미지 {count}개를 삽입하지 못했습니다.",
+    "Workflows are coming in Phase 2.": "워크플로는 Phase 2에서 제공될 예정입니다.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "시나리오 워크플로는 OpenMotion Cloud의 Phase 2에 제공될 예정입니다."
   },
   "de": {
     "Supported formats \u00b7 {formats}": "Unterstützte Formate · {formats}",
@@ -3055,7 +3061,7 @@
     "Generate an outline or write your spoken script here.": "Erstellen Sie einen Entwurf oder schreiben Sie hier Ihr Sprecherskript.",
     "Generate background music or voiceover, or upload an audio track.": "Generieren Sie Hintergrundmusik oder Voiceover oder laden Sie eine Audiospur hoch.",
     "Generate clip": "Clip generieren",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "Generieren Sie konsistente Charakterbilder mit bis zu 5 Referenzfotos oder laden Sie eigene hoch.",
+    "Generate consistent character frames from reference photos, or upload your own.": "Generieren Sie konsistente Charakterbilder aus Referenzfotos oder laden Sie eigene hoch.",
     "Generate or upload cover stills to complement the coded animation.": "Generieren oder laden Sie Cover-Stills passend zur Code-Animation hoch.",
     "Generate or upload key storyboard frames to anchor the motion film.": "Generieren oder laden Sie zentrale Storyboard-Frames hoch, um den Film zu verankern.",
     "Generate script outline": "Skript-Gliederung generieren",
@@ -3717,7 +3723,9 @@
     "Design via MCP": "Per MCP gestalten",
     "Write via MCP": "Per MCP schreiben",
     "Write script via MCP": "Skript per MCP schreiben",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "Startseite wurde erstellt, aber {count} angehängte Bild(er) konnten nicht eingebettet werden."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "Startseite wurde erstellt, aber {count} angehängte Bild(er) konnten nicht eingebettet werden.",
+    "Workflows are coming in Phase 2.": "Workflows folgen in Phase 2.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "Szenario-Workflows sind für Phase 2 in OpenMotion Cloud geplant."
   },
   "fr": {
     "Supported formats \u00b7 {formats}": "Formats pris en charge · {formats}",
@@ -3985,7 +3993,7 @@
     "Generate an outline or write your spoken script here.": "Générez un plan ou rédigez votre script parlé ici.",
     "Generate background music or voiceover, or upload an audio track.": "Générez une musique de fond ou une voix off, ou importez une piste audio.",
     "Generate clip": "Générer un clip",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "Générez des images de personnage cohérentes avec jusqu’à 5 photos de référence ou importez les vôtres.",
+    "Generate consistent character frames from reference photos, or upload your own.": "Générez des images cohérentes du personnage à partir de photos de référence ou importez vos propres photos.",
     "Generate or upload cover stills to complement the coded animation.": "Générez ou importez des images de couverture pour accompagner l’animation en code.",
     "Generate or upload key storyboard frames to anchor the motion film.": "Générez ou importez des images clés de storyboard pour ancrer le film animé.",
     "Generate script outline": "Générer le plan du script",
@@ -4647,7 +4655,9 @@
     "Design via MCP": "Concevoir via MCP",
     "Write via MCP": "Rédiger via MCP",
     "Write script via MCP": "Rédiger le script via MCP",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "La page de démarrage a été créée, mais {count} image(s) jointe(s) n’ont pas pu être intégrées."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "La page de démarrage a été créée, mais {count} image(s) jointe(s) n’ont pas pu être intégrées.",
+    "Workflows are coming in Phase 2.": "Les flux de travail arrivent en phase 2.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "Les flux de travail de scénarios sont prévus pour la phase 2 dans OpenMotion Cloud."
   },
   "ru": {
     "Supported formats \u00b7 {formats}": "Поддерживаемые форматы · {formats}",
@@ -4915,7 +4925,7 @@
     "Generate an outline or write your spoken script here.": "Сгенерируйте план или напишите текст диктора здесь.",
     "Generate background music or voiceover, or upload an audio track.": "Сгенерируйте фоновую музыку или озвучку либо загрузите аудиодорожку.",
     "Generate clip": "Сгенерировать клип",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "Сгенерируйте единый образ персонажа по 1–5 референсным фото или загрузите свои.",
+    "Generate consistent character frames from reference photos, or upload your own.": "Сгенерируйте кадры с единым образом персонажа по референсным фотографиям или загрузите свои.",
     "Generate or upload cover stills to complement the coded animation.": "Сгенерируйте или загрузите обложки и стоп-кадры в дополнение к анимации.",
     "Generate or upload key storyboard frames to anchor the motion film.": "Сгенерируйте или загрузите ключевые кадры раскадровки для основы ролика.",
     "Generate script outline": "Создать план сценария",
@@ -5577,7 +5587,9 @@
     "Design via MCP": "Дизайн через MCP",
     "Write via MCP": "Написать через MCP",
     "Write script via MCP": "Написать сценарий через MCP",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "Стартовая страница создана, но не удалось встроить прикреплённые изображения: {count}."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "Стартовая страница создана, но не удалось встроить прикреплённые изображения: {count}.",
+    "Workflows are coming in Phase 2.": "Сценарии появятся во 2-й фазе.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "Сценарные рабочие процессы запланированы на 2-ю фазу в OpenMotion Cloud."
   },
   "es": {
     "Supported formats \u00b7 {formats}": "Formatos compatibles · {formats}",
@@ -5845,7 +5857,7 @@
     "Generate an outline or write your spoken script here.": "Genera un esquema o escribe aquí tu guion hablado.",
     "Generate background music or voiceover, or upload an audio track.": "Genera música de fondo o locución, o sube una pista de audio.",
     "Generate clip": "Generar clip",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "Genera fotogramas coherentes del personaje con hasta 5 fotos de referencia o sube las tuyas.",
+    "Generate consistent character frames from reference photos, or upload your own.": "Genera imágenes coherentes del personaje a partir de fotos de referencia o sube las tuyas.",
     "Generate or upload cover stills to complement the coded animation.": "Genera o sube imágenes de portada para complementar la animación en código.",
     "Generate or upload key storyboard frames to anchor the motion film.": "Genera o sube fotogramas clave del guion gráfico para anclar el video.",
     "Generate script outline": "Generar esquema de guion",
@@ -6507,7 +6519,9 @@
     "Design via MCP": "Diseñar vía MCP",
     "Write via MCP": "Redactar vía MCP",
     "Write script via MCP": "Escribir guion vía MCP",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "Se creó la página inicial, pero no se pudieron incrustar {count} imagen(es) adjunta(s)."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "Se creó la página inicial, pero no se pudieron incrustar {count} imagen(es) adjunta(s).",
+    "Workflows are coming in Phase 2.": "Los flujos de trabajo llegarán en la fase 2.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "Los flujos de trabajo por escenarios están previstos para la fase 2 en OpenMotion Cloud."
   },
   "pt-BR": {
     "Supported formats \u00b7 {formats}": "Formatos compatíveis · {formats}",
@@ -6775,7 +6789,7 @@
     "Generate an outline or write your spoken script here.": "Gere um esboço ou escreva seu roteiro falado aqui.",
     "Generate background music or voiceover, or upload an audio track.": "Gere música de fundo ou narração, ou envie uma faixa de áudio.",
     "Generate clip": "Gerar clipe",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "Gere quadros consistentes da personagem com até 5 fotos de referência ou envie as suas.",
+    "Generate consistent character frames from reference photos, or upload your own.": "Gere imagens consistentes do personagem com fotos de referência ou envie as suas.",
     "Generate or upload cover stills to complement the coded animation.": "Gere ou envie imagens de capa para complementar a animação em código.",
     "Generate or upload key storyboard frames to anchor the motion film.": "Gere ou envie quadros-chave de storyboard para guiar o filme motion.",
     "Generate script outline": "Gerar esboço do roteiro",
@@ -7437,7 +7451,9 @@
     "Design via MCP": "Criar design via MCP",
     "Write via MCP": "Escrever via MCP",
     "Write script via MCP": "Escrever roteiro via MCP",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "Página inicial criada, mas não foi possível incorporar {count} imagem(ns) anexada(s)."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "Página inicial criada, mas não foi possível incorporar {count} imagem(ns) anexada(s).",
+    "Workflows are coming in Phase 2.": "Os fluxos de trabalho chegarão na Fase 2.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "Os fluxos de trabalho de cenários estão previstos para a Fase 2 no OpenMotion Cloud."
   },
   "it": {
     "Supported formats \u00b7 {formats}": "Formati supportati · {formats}",
@@ -7705,7 +7721,7 @@
     "Generate an outline or write your spoken script here.": "Genera una scaletta o scrivi qui il tuo copione parlato.",
     "Generate background music or voiceover, or upload an audio track.": "Genera musica di sottofondo o voce narrante, oppure carica una traccia audio.",
     "Generate clip": "Genera clip",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "Genera immagini coerenti del personaggio con fino a 5 foto di riferimento o carica le tue.",
+    "Generate consistent character frames from reference photos, or upload your own.": "Genera immagini coerenti del personaggio a partire da foto di riferimento o carica le tue.",
     "Generate or upload cover stills to complement the coded animation.": "Genera o carica immagini di copertina a complemento dell’animazione in codice.",
     "Generate or upload key storyboard frames to anchor the motion film.": "Genera o carica i fotogrammi chiave dello storyboard per guidare il video.",
     "Generate script outline": "Genera scaletta copione",
@@ -8367,7 +8383,9 @@
     "Design via MCP": "Progetta via MCP",
     "Write via MCP": "Scrivi via MCP",
     "Write script via MCP": "Scrivi copione via MCP",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "Pagina iniziale creata, ma non è stato possibile incorporare {count} immagine/i allegata/e."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "Pagina iniziale creata, ma non è stato possibile incorporare {count} immagine/i allegata/e.",
+    "Workflows are coming in Phase 2.": "I flussi di lavoro arriveranno nella Fase 2.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "I flussi di lavoro per scenari sono previsti nella Fase 2 di OpenMotion Cloud."
   },
   "tr": {
     "Supported formats \u00b7 {formats}": "Desteklenen biçimler · {formats}",
@@ -8635,7 +8653,7 @@
     "Generate an outline or write your spoken script here.": "Burada bir taslak oluşturun veya konuşma senaryonuzu yazın.",
     "Generate background music or voiceover, or upload an audio track.": "Arka plan müziği veya seslendirme üretin ya da bir ses parçası yükleyin.",
     "Generate clip": "Klip üret",
-    "Generate consistent character frames with up to 5 reference photos, or upload your own.": "En fazla 5 referans fotoğrafla tutarlı karakter kareleri üretin veya kendi görsellerinizi yükleyin.",
+    "Generate consistent character frames from reference photos, or upload your own.": "Referans fotoğraflardan tutarlı karakter kareleri üretin veya kendi fotoğraflarınızı yükleyin.",
     "Generate or upload cover stills to complement the coded animation.": "Kodlanmış animasyonu tamamlamak için kapak kareleri üretin veya yükleyin.",
     "Generate or upload key storyboard frames to anchor the motion film.": "Hareketli filme temel oluşturacak ana storyboard karelerini üretin veya yükleyin.",
     "Generate script outline": "Senaryo taslağı oluştur",
@@ -9297,6 +9315,8 @@
     "Design via MCP": "MCP ile tasarla",
     "Write via MCP": "MCP ile yaz",
     "Write script via MCP": "MCP ile senaryo yaz",
-    "Starter page created, but {count} attached image(s) could not be embedded.": "Başlangıç sayfası oluşturuldu, ancak ekli {count} görsel gömülemedi."
+    "Starter page created, but {count} attached image(s) could not be embedded.": "Başlangıç sayfası oluşturuldu, ancak ekli {count} görsel gömülemedi.",
+    "Workflows are coming in Phase 2.": "İş akışları Faz 2’de gelecek.",
+    "Scenario workflows are scheduled for Phase 2 in OpenMotion Cloud.": "Senaryo iş akışları OpenMotion Cloud’da Faz 2 için planlanmıştır."
   }
 }

@@ -1,3 +1,4 @@
+import { getPrivateCacheSignal } from "../motion/swrCache";
 import type {
   BackgroundRemovalProgress,
   BackgroundRemovalResult,
@@ -5,25 +6,7 @@ import type {
 import { studioProjectUrl } from '../utils/studioApiFetch';
 
 const MEDIA_JOB_RECONNECT_TIMEOUT_MS = 15_000;
-const ABSOLUTE_OR_ROOT_SOURCE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/)/i;
-
-function parseSerializedColorGrading(value: string): { lut?: { src?: unknown } } | null {
-  try {
-    return JSON.parse(value) as { lut?: { src?: unknown } } | null;
-  } catch {
-    return null;
-  }
-}
-
-function readLutSource(value: string | null): string {
-  const src = value ? parseSerializedColorGrading(value)?.lut?.src : null;
-  return typeof src === "string" ? src.trim() : "";
-}
-
-export function hasRelativeLutSource(value: string | null): boolean {
-  const src = readLutSource(value);
-  return src !== "" && !ABSOLUTE_OR_ROOT_SOURCE_RE.test(src);
-}
+export { hasRelativeLutSource } from "../../../packages/edit-core/color-grading";
 
 function parseProgressEvent(event: Event): BackgroundRemovalProgress | Error {
   try {
@@ -62,8 +45,9 @@ export function waitForMediaJob(
   onProgress?: (progress: BackgroundRemovalProgress) => void,
   signal?: AbortSignal,
 ): Promise<BackgroundRemovalResult> {
+  signal = signal ? AbortSignal.any([signal, getPrivateCacheSignal()]) : getPrivateCacheSignal();
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
+    if (signal.aborted) {
       reject(new DOMException("Background removal was cancelled", "AbortError"));
       return;
     }
@@ -93,6 +77,7 @@ export function waitForMediaJob(
 
     // fallow-ignore-next-line complexity
     events.addEventListener("progress", (event) => {
+      if (settled || signal?.aborted) return;
       const progress = parseProgressEvent(event);
       if (progress instanceof Error) {
         finishReject(progress);

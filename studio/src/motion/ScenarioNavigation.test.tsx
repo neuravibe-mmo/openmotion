@@ -6,6 +6,7 @@ import { scenarioCategories, scenarioDefinitions, type ScenarioId } from '../../
 import { I18nProvider } from '../i18n/I18n';
 import { CreativeNavigation, type CreativeNavigationProps } from './CreativeNavigation';
 import { selectMegaMenuRecentRuns } from './ScenarioMegaMenu';
+import { setCloudFeatureOverridesForTest } from '../utils/cloudFeatures';
 
 vi.mock('./tracking', () => ({ trackMotion: vi.fn() }));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -223,4 +224,163 @@ it('deduplicates recent runs per sub-workflow and caps the mega-menu recent stri
 
   expect(visible.map(r => r.id)).toEqual(['r1', 'r3', 'r4']);
   expect(hiddenCount).toBe(2);
+});
+
+function studioSlotLabels() {
+  const slots = [...container.querySelectorAll<HTMLElement>('.om-creative-strip > [data-nav-slot]')];
+  const start = slots.findIndex(slot => slot.hasAttribute('data-studio-start'));
+  return slots.slice(start).map(slot => slot.querySelector<HTMLButtonElement>('button')?.getAttribute('aria-label'));
+}
+
+it('leads the studio group with Game Studio then Motion Studio and keeps every other studio after them', async () => {
+  await renderNav();
+  const labels = studioSlotLabels();
+  expect(labels.slice(0, 3)).toEqual(['Game Studio', 'Motion Studio', 'Design Studio']);
+  expect(labels.filter(label => label === 'Game Studio' || label === 'Motion Studio')).toHaveLength(2);
+  expect(labels).toContain('Cinema Studio');
+});
+
+it('leads with Motion Studio when Game Studio is turned off for the runtime', async () => {
+  setCloudFeatureOverridesForTest({ gameStudio: false });
+  try {
+    await renderNav();
+    const labels = studioSlotLabels();
+    expect(labels.slice(0, 2)).toEqual(['Motion Studio', 'Design Studio']);
+    expect(labels).not.toContain('Game Studio');
+  } finally {
+    setCloudFeatureOverridesForTest(null);
+  }
+});
+
+it('keeps Game, Motion and Design in the wide primary row and moves Cinema Studio under More Studio', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() =>
+    ({ width: 100, height: 32, top: 0, left: 0, right: 100, bottom: 32, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect);
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get() { return this.classList?.contains('om-creative-navigation') ? 5000 : 0; },
+  });
+  try {
+    await renderNav();
+    const slots = [...container.querySelectorAll<HTMLElement>('.om-creative-strip > [data-nav-slot]')];
+    const start = slots.findIndex(slot => slot.hasAttribute('data-studio-start'));
+    const label = (slot: HTMLElement) => slot.querySelector<HTMLButtonElement>('button')?.getAttribute('aria-label');
+    const studios = slots.slice(start);
+    // Every non-studio destination fits; the studio group is capped at three in the primary row.
+    expect(slots.slice(0, start).every(slot => !slot.hasAttribute('data-stowed'))).toBe(true);
+    expect(studios.filter(slot => !slot.hasAttribute('data-stowed')).map(label)).toEqual(['Game Studio', 'Motion Studio', 'Design Studio']);
+    expect(studios.find(slot => label(slot) === 'Cinema Studio')?.hasAttribute('data-stowed')).toBe(true);
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+  }
+});
+
+it('renders Nano Banana 3 and HappyWan after MCP with locale-specific URLs, overflow drawer placement, desktop bridge opening, and tracking', async () => {
+  const { loadReportingTransport } = await import('./reporting');
+  await loadReportingTransport();
+  const tracking = await import('./tracking');
+  const sent: Array<{ event: string; properties: Record<string, unknown> }> = [];
+  vi.mocked(tracking.trackMotion).mockImplementation(async (event, properties) => {
+    sent.push({ event, properties: properties as Record<string, unknown> });
+    return 'queued';
+  });
+  const platformHost = await import('../utils/platformHost');
+  const desktopSpy = vi.spyOn(platformHost, 'isDesktopApp').mockReturnValue(false);
+  const openExternalSpy = vi.spyOn(platformHost, 'openExternalUrl').mockResolvedValue(undefined);
+
+  // Web locale = en
+  await renderNav();
+  const nano = container.querySelector<HTMLAnchorElement>('a[data-external-product="nano3"]')!;
+  const hw = container.querySelector<HTMLAnchorElement>('a[data-external-product="happywan"]')!;
+  expect(nano.getAttribute('href')).toBe('https://banana3.live/');
+  expect(nano.getAttribute('target')).toBe('_blank');
+  expect(nano.getAttribute('rel')).toBe('noopener noreferrer');
+  expect(hw.getAttribute('href')).toBe('https://happywan4.live/');
+  expect(nano.title).toBe('Open Nano Banana 3 in a new tab');
+
+  await act(async () => nano.click());
+  await act(async () => hw.click());
+  expect(sent.map(row => ({ event: row.event, ...row.properties }))).toEqual([
+    expect.objectContaining({ event: 'ui_click', page_name: 'explore', area: 'creative_nav', element: 'open_external', nav_target: 'nano3', in_overflow: false, nav_layout: 'top' }),
+    expect.objectContaining({ event: 'ui_click', page_name: 'explore', area: 'creative_nav', element: 'open_external', nav_target: 'happywan', in_overflow: false, nav_layout: 'top' }),
+  ]);
+
+  // Chinese locale routes HappyWan to /zh and localizes tooltip
+  const { ensureLocaleLoaded } = await import('../i18n/I18n');
+  await ensureLocaleLoaded('zh-CN');
+  await act(async () => root!.render(
+    <I18nProvider key="zh-CN" initialLocale="zh-CN">
+      <div data-motion-studio="">
+        <CreativeNavigation {...baseProps()} />
+      </div>
+    </I18nProvider>,
+  ));
+  const hwZh = container.querySelector<HTMLAnchorElement>('a[data-external-product="happywan"]')!;
+  expect(hwZh.getAttribute('href')).toBe('https://happywan4.live/zh');
+  expect(hwZh.title).toBe('在新标签页打开 HappyWan');
+  const hintId = hwZh.getAttribute('aria-describedby')!;
+  expect(document.getElementById(hintId)?.textContent).toBe('在新标签页打开 HappyWan');
+
+  // Desktop app routes click and middle-click auxclick via openExternalUrl; right-click auxclick is ignored
+  desktopSpy.mockReturnValue(true);
+  await act(async () => hwZh.click());
+  expect(openExternalSpy).toHaveBeenCalledWith('https://happywan4.live/zh');
+
+  sent.length = 0;
+  openExternalSpy.mockClear();
+  await act(async () => {
+    hwZh.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+  });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    event: 'ui_click',
+    properties: { page_name: 'explore', area: 'creative_nav', element: 'open_external', nav_target: 'happywan', in_overflow: false, nav_layout: 'top' },
+  });
+  expect(openExternalSpy).toHaveBeenCalledTimes(1);
+  expect(openExternalSpy).toHaveBeenCalledWith('https://happywan4.live/zh');
+
+  sent.length = 0;
+  openExternalSpy.mockClear();
+  await act(async () => {
+    hwZh.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 2 }));
+  });
+  expect(sent).toHaveLength(0);
+  expect(openExternalSpy).not.toHaveBeenCalled();
+
+  // Narrow viewport stows external links into More Studio overflow tools and tracks in_overflow=true
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.hasAttribute('data-nav-slot') || this.querySelector?.('button')?.textContent === 'More Studio') {
+      return { width: 120, height: 32, top: 0, left: 0, right: 120, bottom: 32, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    }
+    return DOMRect.fromRect({ width: 0, height: 0 });
+  });
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get() { return this.classList?.contains('om-creative-navigation') ? 245 : 0; },
+  });
+  try {
+    sent.length = 0;
+    await act(async () => root!.render(
+      <I18nProvider key="en-overflow" initialLocale="en">
+        <div data-motion-studio="">
+          <CreativeNavigation {...baseProps()} />
+        </div>
+      </I18nProvider>,
+    ));
+    const moreBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === 'More Studio')!;
+    await act(async () => moreBtn.click());
+    const overflowTools = document.querySelector<HTMLElement>('.om-nav-more-tools')!;
+    const overflowNano = overflowTools.querySelector<HTMLAnchorElement>('a[data-external-product="nano3"]')!;
+    const overflowHw = overflowTools.querySelector<HTMLAnchorElement>('a[data-external-product="happywan"]')!;
+    expect(overflowNano).not.toBeNull();
+    expect(overflowHw).not.toBeNull();
+    desktopSpy.mockReturnValue(false);
+    await act(async () => overflowNano.click());
+    expect(sent.at(-1)).toMatchObject({
+      event: 'ui_click',
+      properties: { page_name: 'explore', area: 'creative_nav', element: 'open_external', nav_target: 'nano3', in_overflow: true, nav_layout: 'top' },
+    });
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+  }
 });

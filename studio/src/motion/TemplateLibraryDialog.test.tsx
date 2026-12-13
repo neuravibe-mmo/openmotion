@@ -9,6 +9,8 @@ import { MAX_TEMPLATE_PLAYERS } from './useTemplatePlayback';
 import { validProperties } from '../../../tracking/core.ts';
 import { studioEvents } from '../../../tracking/events.ts';
 import { TemplatePreparationBlockedError, pendingTemplateProjects } from './templateHandoff';
+import { clearAllSwrCache, readSwrCache, setSwrCacheEnabledForTests, writeSwrCache } from './swrCache';
+import { readCachedCoveredTemplates, useCoveredTemplates } from './useCoveredTemplates';
 
 const tracked = vi.hoisted(() => [] as { event: string; properties: Record<string, unknown> }[]);
 vi.mock('./tracking', () => ({ trackMotion: async (event: string, properties: Record<string, unknown>) => { tracked.push({ event, properties }); return 'queued'; } }));
@@ -75,6 +77,160 @@ async function fill(element: HTMLInputElement | HTMLTextAreaElement, value: stri
 const searchInput = () => host.querySelector<HTMLInputElement>('input[type=search]')!;
 const confirmSearch = () => act(async () => searchInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
 const clearKeyword = () => act(async () => button(`Remove filter ${searchInput().value}`).click());
+
+function mountWorkspace(templateId?: string) {
+  return act(async () => root.render(<I18nProvider initialLocale="en"><TemplateLibraryDialog open inWorkspace busy={false}
+    templateId={templateId} error="" onClose={() => {}} onOpen={() => {}} /></I18nProvider>));
+}
+
+it('renders a small first page, searches later pages and mounts more cards near the end of the gallery', async () => {
+  const catalog = Array.from({ length: 40 }, (_, index) => ({ ...items[1], id: `item-${index}`, sortOrder: index,
+    title: index === 39 ? 'Talking Head Animation' : `Template ${index}`, uses: index >= 16 ? ['Brand promotion'] : ['Product launch'] }));
+  let finish!: (response: Response) => void;
+  const limits: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, location.origin);
+    if (!url.pathname.endsWith('/template-catalog')) return Response.json({});
+    limits.push(url.searchParams.get('limit')!);
+    if (url.searchParams.get('offset') === '16') return new Promise<Response>(resolve => { finish = resolve; });
+    return Response.json({ items: catalog.slice(0, 16), total: 40, next: 16, catalogVersion: 'v1' });
+  }));
+  await mountWorkspace();
+  expect(limits).toEqual(['16', '60']);
+  expect(cards()).toHaveLength(16);
+  expect(host.textContent).toContain('40 templates');
+  await search('animaton');
+  await confirmSearch();
+  expect(cards()).toEqual([]);
+  expect(host.textContent).not.toContain('0 templates');
+  expect(host.textContent).not.toContain('No templates match');
+  expect(tracked.some(row => row.event === 'template_search_result' || row.properties.result_count === 0)).toBe(false);
+  await act(async () => finish(Response.json({ items: catalog.slice(16), total: 40, next: null, catalogVersion: 'v1' })));
+  expect(cards()).toEqual(['item-39']);
+  await confirmSearch();
+  expect(tracked.find(row => row.event === 'template_search_result')?.properties.result_count).toBe(1);
+  await search('');
+  expect(cards()).toHaveLength(16);
+  const scroll = Observer.instances.findLast(item => !item.disconnected && item.elements.some(el => el.classList.contains('om-shelf-sentinel')))!;
+  expect(scroll.options?.root).toBe(host.querySelector('[data-motion-template-library]'));
+  await act(async () => scroll.emit());
+  expect(cards()).toHaveLength(32);
+  expect(host.textContent).toContain('40 templates');
+  expect(Observer.instances.some(item => !item.disconnected && item.elements.some(el => el.getAttribute('data-template-id') === 'item-31'))).toBe(true);
+  await act(async () => button('Brand & company films').click());
+  expect(cards()).toHaveLength(16);
+  expect(cards()[0]).toBe('item-16');
+  expect(host.textContent).toContain('24 templates');
+  await act(async () => { button('Sort').click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  await act(async () => [...host.querySelectorAll<HTMLElement>('[role=menuitemradio]')].find(item => item.textContent === 'Name A–Z')!.click());
+  expect(cards()[0]).toBe('item-39');
+});
+
+it('keeps cold builtins usable, preserves a search through failure, and recovers without scrolling', async () => {
+  vi.useFakeTimers();
+  setSwrCacheEnabledForTests(true);
+  const key = 'template-catalog:en:1';
+  const first = { ...items[1], id: 'fallback', kind: 'builtin' };
+  const cold = { items: [first], total: 1, next: null, catalogVersion: 'builtin', source: 'prism', catalogReady: false };
+  let requests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (!url.includes('/template-catalog')) return Response.json({});
+    requests++;
+    if (requests === 1) return Response.json(cold);
+    if (requests === 2) throw new Error('Offline');
+    return Response.json({ items, total: items.length, next: null, catalogVersion: 'recovered' });
+  }));
+  try {
+    await mountWorkspace('three');
+    expect(cards()).toEqual(['fallback']);
+    expect(host.textContent).not.toContain('This template is no longer available.');
+    expect(host.textContent).not.toContain('1 templates');
+    expect(button('Retry')).toBeTruthy();
+    expect(readSwrCache('public', key)).toBeNull();
+    await search('First');
+    await act(async () => button('Retry').click());
+    expect(host.textContent).toContain('Templates could not be loaded.');
+    expect(searchInput().value).toBe('First');
+    expect(readSwrCache('public', key)).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(cards()).toEqual(['one']);
+    expect(button('Retry')).toBeUndefined();
+    expect(readCachedCoveredTemplates('en')?.catalogVersion).toBe('recovered');
+  } finally { clearAllSwrCache(); setSwrCacheEnabledForTests(null); vi.useRealTimers(); }
+});
+
+it('keeps a complete snapshot through a legacy cold HTTP response and a changed version between pages', async () => {
+  vi.useFakeTimers();
+  setSwrCacheEnabledForTests(true);
+  const key = 'template-catalog:en:1';
+  const complete = { items, catalogVersion: 'previous' };
+  let requests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (!url.includes('/template-catalog')) return Response.json({});
+    requests++;
+    if (requests === 1) return Response.json({ source: 'prism', items: [], next: null, catalogVersion: 'builtin' });
+    if (requests === 2) return Response.json({ items: [items[0]], next: 1, total: 2, catalogVersion: 'next' });
+    if (requests === 3) return Response.json({ items: [items[1]], next: null, total: 2, catalogVersion: 'changed' });
+    return Response.json({ items: [items[2]], next: null, total: 1, catalogVersion: 'changed' });
+  }));
+  try {
+    for (const covered of [true, false]) {
+      writeSwrCache('public', `template-catalog:en:${Number(covered)}`, { items: [], catalogVersion: 'builtin' });
+      expect(readCachedCoveredTemplates('en', covered)).toBeNull();
+    }
+    writeSwrCache('public', key, complete);
+    await mountWorkspace();
+    expect(button('Retry')).toBeTruthy();
+    expect(cards()).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(cards()).toHaveLength(3);
+    expect(readSwrCache('public', key)).toEqual(complete);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(cards()).toEqual(['three']);
+    expect(readCachedCoveredTemplates('en')?.catalogVersion).toBe('changed');
+  } finally { clearAllSwrCache(); setSwrCacheEnabledForTests(null); vi.useRealTimers(); }
+});
+
+it('recovers the shared Motion shelf after a cold catalog followed by a failed request', async () => {
+  vi.useFakeTimers();
+  let requests = 0;
+  const fallback = { ...items[0], id: 'builtin', kind: 'builtin' };
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    requests++;
+    if (requests === 2) throw new Error('Offline');
+    return Response.json({ source: 'prism', catalogVersion: 'builtin', catalogReady: requests > 2, next: null, total: 1, items: [fallback] });
+  }));
+  function Shelf() {
+    const { catalog, firstPage, failed } = useCoveredTemplates('en', true, { covered: false, showFirstPage: true });
+    return <output>{JSON.stringify({ catalog, firstPage, failed })}</output>;
+  }
+  const state = () => JSON.parse(host.querySelector('output')!.textContent!);
+  try {
+    await act(async () => root.render(<Shelf />));
+    expect(state()).toMatchObject({ catalog: null, firstPage: { items: [fallback], catalogReady: false }, failed: true });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(state().firstPage.items).toEqual([fallback]);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(state()).toMatchObject({ catalog: [fallback], failed: false });
+  } finally { vi.useRealTimers(); }
+});
+
+it('finds multilingual and misspelled queries in later catalog pages', async () => {
+  const later = { ...items[0], id: 'later', title: 'Talking Head Animation' };
+  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+    const url = new URL(input, location.origin);
+    if (!url.pathname.endsWith('/template-catalog')) return Response.json({});
+    return Response.json(url.searchParams.get('offset') === '0'
+      ? { items: [items[1]], next: 1, total: 2, catalogVersion: 'paged' }
+      : { items: [later], next: null, total: 2, catalogVersion: 'paged' });
+  }));
+  await mount();
+  for (const query of ['口播', 'animaton']) {
+    await search(query);
+    expect(cards()).toEqual(['later']);
+  }
+});
+
 it('shows all Black Friday templates in one masonry gallery and previews them in order', async () => {
   const onClose = vi.fn();
   await act(async () => root.render(<I18nProvider initialLocale="en"><TemplateLibraryDialog collection="black-friday" open busy={false} error="" onClose={onClose} onOpen={vi.fn()} /></I18nProvider>));
@@ -303,11 +459,14 @@ it('prepares link and local-video instructions, retains drafts and distinguishes
   await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
   expect(button('Copy request', recovery()).disabled).toBe(true);
   const upload = Promise.withResolvers<Response>();
-  vi.mocked(fetch).mockReturnValueOnce(upload.promise);
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(Response.json({ uploadId: 'upl-ref', uploadUrl: 'https://s3.example.test/upl-ref', method: 'PUT', headers: { 'Content-Type': 'video/mp4' } }, { status: 201 }))
+    .mockReturnValueOnce(upload.promise)
+    .mockResolvedValueOnce(Response.json({ state: 'committed', asset }));
   await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
   expect(button('Copy request', recovery()).disabled).toBe(true);
-  expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('modality=video'), expect.objectContaining({ body: file }));
-  await act(async () => upload.resolve(Response.json({ asset })));
+  expect(fetch).toHaveBeenLastCalledWith('https://s3.example.test/upl-ref', expect.objectContaining({ method: 'PUT', body: file }));
+  await act(async () => upload.resolve(new Response('', { status: 200 })));
   expect(button('Copy request', recovery()).disabled).toBe(false);
   expect(button('Replace video', recovery())).toBeDefined();
   expect(recovery().textContent).toContain(file.name);
@@ -345,14 +504,17 @@ it('retains the selected video and notes while changing the search or a category
   const picker = recovery().querySelector<HTMLInputElement>('input[type=file]')!;
   Object.defineProperty(picker, 'files', { value: [video] });
   const upload = Promise.withResolvers<Response>();
-  vi.mocked(fetch).mockReturnValueOnce(upload.promise);
+  const asset = { id: 'reference-asset', modality: 'video', currentVersionId: 'original', versions: [{ id: 'original' }] };
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(Response.json({ uploadId: 'upl-2', uploadUrl: 'https://s3.example.test/upl-2', method: 'PUT', headers: { 'Content-Type': 'video/mp4' } }, { status: 201 }))
+    .mockReturnValueOnce(upload.promise)
+    .mockResolvedValueOnce(Response.json({ state: 'committed', asset }));
   await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
 
   searchInput().focus();
   await search('still missing');
   expect(recovery()).toBeNull();
-  const asset = { id: 'reference-asset', modality: 'video', currentVersionId: 'original', versions: [{ id: 'original' }] };
-  await act(async () => upload.resolve(Response.json({ asset })));
+  await act(async () => upload.resolve(new Response('', { status: 200 })));
   expect(events('studio_asset_import_result').at(-1)).toMatchObject({
     outcome: 'success', result_set_id: initialResult.result_set_id,
   });
@@ -476,8 +638,10 @@ it('filters brand templates directly and preserves category, search and reset be
   expect(categories.querySelectorAll('button')[1]).toBe(button('TOP 100 brands'));
   expect(cards()).toHaveLength(5);
 
+  const brandCards = () => [...host.querySelectorAll('[data-brand-series]')].map(el => el.getAttribute('data-brand-series'));
+
   await act(async () => button('TOP 100 brands').click());
-  expect(cards()).toEqual(['two', 'one', 'three']);
+  expect(brandCards()).toEqual(['Figma', 'Other']);
   expect(button('TOP 100 brands').getAttribute('aria-pressed')).toBe('true');
   expect(button('All').getAttribute('aria-pressed')).toBe('false');
   expect(host.querySelector('[role=menu]')).toBeNull();
@@ -490,11 +654,11 @@ it('filters brand templates directly and preserves category, search and reset be
   expect(cards()).toEqual(['two', 'one', 'unbranded', 'blank-brand']);
   expect(button('TOP 100 brands').getAttribute('aria-pressed')).toBe('false');
   await act(async () => button('TOP 100 brands').click());
-  expect(cards()).toEqual(['two', 'one', 'three']);
+  expect(brandCards()).toEqual(['Figma', 'Other']);
   expect(button('Product launch films').getAttribute('aria-pressed')).toBe('false');
 
   await search('Ada');
-  expect(cards()).toEqual(['one']);
+  expect(brandCards()).toEqual(['Figma']);
   await act(async () => button('Remove filter TOP 100 brands').click());
   expect(cards()).toEqual(['one', 'unbranded', 'blank-brand']);
   expect(events('ui_click', { element: 'filter_option', filter_value: 'top-100-brands' }).at(-1)).toMatchObject({ selected: false, applied_filter_count: 1 });
@@ -724,7 +888,7 @@ it('does not duplicate a brand when the catalog has no author identity', async (
 
 it('copies contribution instructions with the selected template without opening another dialog', async () => {
   await mount();
-  expect(host.querySelector('a[href="https://github.com/nexu-io/openmotion/blob/main/CONTRIBUTING.md"]')?.textContent).toContain('Submit template');
+  expect(host.querySelector('a[href="https://github.com/nexu-io/openmotion/blob/main/CONTRIBUTING.md#submit-a-template-with-your-agent"]')?.textContent).toContain('Submit template');
   await act(async () => preview('First'));
   await act(async () => button('Recreate and submit').click());
   expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('First (one)'));
@@ -788,6 +952,34 @@ it('retains a usable poster and supports retry after detail video failure', asyn
   expect(detail.textContent).not.toContain('Loading preview…');
 });
 
+it.each([
+  ['Orbit｜大会预告', 'motion-3b955ba8-2f6f-47ef-910c-79115843bd6b'],
+  ['Custom Agents.', 'motion-c74e1725-6fd2-4885-be7f-f1f705e9af66'],
+])('shows and copies the public recreation instruction for %s as a guest', async (title, id) => {
+  const runtime = document.createElement('meta');
+  runtime.name = 'openmotion-runtime';
+  runtime.content = 'cloud-diskless';
+  document.head.append(runtime);
+  sessionStorage.removeItem('motion.template-handoff.preview');
+  localStorage.removeItem('openmotion.local-agent-handoff.dismissed');
+  const request = vi.fn(async (url: string) => url.endsWith('/integration')
+    ? new Response('', { status: 401 })
+    : Response.json({ items: [{ ...items[1], title, id }], catalogVersion: 'v1', next: null }));
+  vi.stubGlobal('fetch', request);
+  try {
+    await mount();
+    await act(async () => preview(title));
+    expect(host.querySelector('[aria-label="Template recreation instruction"]')?.textContent).toContain(id);
+    await act(async () => button('Copy for local Agent').click());
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining(title));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining(location.origin + '/install.md'));
+    const handoffCard = host.querySelector('[aria-label="Copied — next step in your local Agent"]');
+    expect(handoffCard?.textContent).toContain('30s plugin install guide');
+    expect(handoffCard?.querySelector('a')?.getAttribute('href')).toBe(location.origin + '/install.md');
+    expect(request.mock.calls.some(([url]) => url.endsWith('/integration'))).toBe(false);
+  } finally { runtime.remove(); }
+});
+
 it('shows a recoverable instruction error and copies only after a successful retry', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => { if (url.endsWith('/integration')) throw new Error('Offline'); return Response.json({ items, next: null, catalogVersion: 'v1' }); }));
   await mount();
@@ -817,24 +1009,26 @@ it('keeps discovery available while project status prevents editable opening', a
 });
 
 const events = (event: string, match: Record<string, unknown> = {}) => tracked.filter(item => item.event === event && Object.entries(match).every(([key, value]) => item.properties[key] === value)).map(item => item.properties);
-const impressions = () => Observer.instances.filter(item => !item.disconnected && item.options?.threshold === 0.5).at(-1)!;
+const impressions = (target?: Element) => Observer.instances.filter(item => !item.disconnected && item.options?.threshold === 0.5 && (!target || item.elements.includes(target))).at(-1)!;
 const uuid = /^[0-9a-f-]{36}$/;
 it('distinguishes brand-filtered impressions even when all templates have a brand', async () => {
   vi.useFakeTimers();
   try {
     await mount();
-    const card = [host.querySelector('[data-template-id="two"]')!];
-    await act(async () => impressions().emit(1, card));
-    await act(async () => { vi.advanceTimersByTime(1000); });
-    expect(events('surface_view', { area: 'template_card' })).toHaveLength(1);
-
-    await act(async () => button('TOP 100 brands').click());
-    expect(cards()).toEqual(['two', 'one', 'three']);
-    await act(async () => impressions().emit(1, card));
+    const card = host.querySelector('[data-template-id="two"]')!;
+    await act(async () => impressions(card).emit(1, [card]));
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(events('surface_view', { area: 'template_card' })).toEqual([
       expect.objectContaining({ template_id: 'two', applied_filter_count: 0 }),
-      expect.objectContaining({ template_id: 'two', applied_filter_count: 1 }),
+    ]);
+
+    await act(async () => button('TOP 100 brands').click());
+    const seriesCard = host.querySelector('[data-brand-series="Figma"]')!;
+    expect(seriesCard).not.toBeNull();
+    await act(async () => impressions(seriesCard).emit(1, [seriesCard]));
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(events('surface_view', { area: 'template_series_card' })).toEqual([
+      expect.objectContaining({ series_placement: 'top100', applied_filter_count: 1 }),
     ]);
     for (const item of tracked) expect(validProperties(studioEvents, item.event, item.properties), JSON.stringify(item)).toBe(true);
   } finally { vi.useRealTimers(); }
@@ -908,19 +1102,19 @@ it('counts a card impression after an unbroken visible second, once per result s
     await mount();
     const seen = () => events('surface_view', { area: 'template_card' });
     const card = (id: string) => [host.querySelector(`[data-template-id="${id}"]`)!];
-    await act(async () => impressions().emit(1, card('two')));
+    await act(async () => impressions(card('two')[0]).emit(1, card('two')));
     await act(async () => { vi.advanceTimersByTime(900); });
-    await act(async () => impressions().emit(0.3, card('two')));
+    await act(async () => impressions(card('two')[0]).emit(0.3, card('two')));
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(seen()).toHaveLength(0);
-    await act(async () => impressions().emit(1, card('two')));
+    await act(async () => impressions(card('two')[0]).emit(1, card('two')));
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(seen()).toEqual([{ page_name: 'studio', area: 'template_card', element: 'card', template_id: 'two', resource_kind: 'reference', placement: 'catalog', position: 1, sort: 'recommended', applied_filter_count: 0, library_view_id: expect.any(String), result_set_id: expect.any(String) }]);
     await act(async () => { vi.advanceTimersByTime(3000); });
     expect(seen()).toHaveLength(1);
     await act(async () => button('Sort').click());
     await act(async () => [...host.querySelectorAll<HTMLElement>('[role=menuitemradio]')].find(el => el.textContent === 'Name Z–A')!.click());
-    await act(async () => impressions().emit(1, card('two')));
+    await act(async () => impressions(card('two')[0]).emit(1, card('two')));
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(seen()).toHaveLength(2);
     expect(seen()[1]).toMatchObject({ template_id: 'two', sort: 'reverse', position: 2 });
@@ -1318,6 +1512,14 @@ it('retries opening the exact prepared project without creating another one afte
   expect(events('ui_click', { template_action: 'open_edit' })[0].operation_id).toBe(results[0].operation_id);
   expect(new Set(results.map(item => item.handoff_attempt_id)).size).toBe(3);
   expect(results.every(item => item.project_id === 'bd951eb6-bbbc-4942-9507-8f2856ec7d3b')).toBe(true);
+
+  open.mockResolvedValueOnce(true);
+  await act(async () => button('Continue editing this project').click());
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(open).toHaveBeenLastCalledWith('bd951eb6-bbbc-4942-9507-8f2856ec7d3b');
+  expect(events('ui_click', { element: 'start_use', template_action: 'open_edit' }).map(item => item.operation_id))
+    .toEqual([results[0].operation_id, results[0].operation_id]);
 });
 
 it('keeps an uncertain real creation result separate from failure and prevents a second creation', async () => {
@@ -1384,6 +1586,7 @@ it('reconciles a retained request after remount without minting a new creation i
 
 it('keeps a delayed handoff result tied to its initiating detail and does not switch a later selection', async () => {
   sessionStorage.removeItem('motion.template-handoff.preview');
+  localStorage.removeItem('openmotion.local-agent-handoff.dismissed');
   let finish!: (value: any) => void;
   const prepare = vi.fn((_template, _requestId) => new Promise<any>(resolve => { finish = resolve; }));
   const open = vi.fn().mockResolvedValue(true);
@@ -1403,8 +1606,8 @@ it('keeps a delayed handoff result tied to its initiating detail and does not sw
 
 it('preserves the TOP100 detail and return path alongside the regular template handoff', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   sessionStorage.removeItem('motion.template-handoff.preview');
+  localStorage.removeItem('openmotion.local-agent-handoff.dismissed');
   try {
     await mount();
     await act(async () => button('TOP 100 brands').click());
@@ -1436,7 +1639,6 @@ it('preserves the TOP100 detail and return path alongside the regular template h
 
 it('copies the selected brand instruction directly and offers manual fallback without opening details', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   try {
     await mount();
     await act(async () => button('TOP 100 brands').click());
@@ -1469,7 +1671,6 @@ it('copies the selected brand instruction directly and offers manual fallback wi
 
 it('attributes the brand timeline, work changes and nested detail actions without inventing template card clicks', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   try {
     await mount();
     await act(async () => button('TOP 100 brands').click());
@@ -1501,18 +1702,17 @@ it('attributes the brand timeline, work changes and nested detail actions withou
 
 it('counts only qualified series impressions, retains their source on direct copy/download and deduplicates on return', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   vi.useFakeTimers();
   try {
     await mount();
     await act(async () => button('TOP 100 brands').click());
     const card = host.querySelector('[data-brand-series="Figma"]')!;
-    await act(async () => impressions().emit(1, [card]));
+    await act(async () => impressions(card).emit(1, [card]));
     await act(async () => { vi.advanceTimersByTime(700); });
-    await act(async () => impressions().emit(.4, [card]));
+    await act(async () => impressions(card).emit(.4, [card]));
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(events('surface_view', { area: 'template_series_card' })).toHaveLength(0);
-    await act(async () => impressions().emit(1, [card]));
+    await act(async () => impressions(card).emit(1, [card]));
     await act(async () => { vi.advanceTimersByTime(1000); });
     const [seen] = events('surface_view', { area: 'template_series_card' });
     expect(seen).toMatchObject({ series_placement: 'top100', series_rank: 1, series_position: 1 });
@@ -1532,7 +1732,7 @@ it('counts only qualified series impressions, retains their source on direct cop
     const [download] = events('ui_click', { element: 'download_guide' });
     expect(events('resource_download_result')[0]).toMatchObject({ download_attempt_id: download.download_attempt_id, series_view_id: result.series_view_id, delivery_status: 'fetch_failed' });
     await act(async () => button('Close brand story', brand).click());
-    await act(async () => impressions().emit(1, [card]));
+    await act(async () => impressions(card).emit(1, [card]));
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(events('surface_view', { area: 'template_series_card' })).toHaveLength(1);
     for (const row of tracked) expect(validProperties(studioEvents, row.event, row.properties), JSON.stringify(row)).toBe(true);
@@ -1542,7 +1742,6 @@ it('counts only qualified series impressions, retains their source on direct cop
 
 it('records direct instruction preparation failure and successful download as separate observed results', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   try {
     const catalogueFetch = globalThis.fetch;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/integration') ? new Response('', { status: 503 }) : catalogueFetch(url, init)));
@@ -1568,7 +1767,6 @@ it('records direct instruction preparation failure and successful download as se
 
 it('sends discovery ranking and actual interleaved card position on exposure and opening', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   vi.useFakeTimers();
   try {
     fetchItems(Array.from({ length: 36 }, (_, i) => ({ ...items[i % 3], id: 'rank-' + i, brand: 'Brand ' + Math.floor(i / 3), title: 'Work ' + i, sortOrder: i })));
@@ -1577,7 +1775,7 @@ it('sends discovery ranking and actual interleaved card position on exposure and
     const card = host.querySelector('[data-series-id]')!;
     const position = all.indexOf(card) + 1;
     expect(position).toBeGreaterThanOrEqual(7); expect(position).toBeLessThanOrEqual(9);
-    await act(async () => impressions().emit(1, [card]));
+    await act(async () => impressions(card).emit(1, [card]));
     await act(async () => { vi.advanceTimersByTime(1000); });
     const [seen] = events('surface_view', { area: 'template_series_card' });
     expect(seen).toMatchObject({ series_placement: 'discovery', series_rank: 1, series_position: position, ranking_policy: 'works59-ctr41-v1', ranking_snapshot: 'ctr-20261118-v2' });
@@ -1592,7 +1790,6 @@ it('sends discovery ranking and actual interleaved card position on exposure and
 
 it('opens the same filtered brand collection shown on its TOP 100 card', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   try {
     await mount();
     await act(async () => button('TOP 100 brands').click());
@@ -1610,7 +1807,6 @@ it('opens the same filtered brand collection shown on its TOP 100 card', async (
 
 it('reports a one-based series position when a learning example clears the purpose filter', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   try {
     const first = { ...items[0], uses: ['Product launch'], postedAt: '2025-01-01' };
     const example = { ...first, id: 'motion-dfb1a35a-a70e-489f-8e02-b74068fc0b8c', title: 'Design feature example', uses: ['Product demo'], sortOrder: 3, postedAt: '2025-02-01' };
@@ -1636,7 +1832,6 @@ it('reports a one-based series position when a learning example clears the purpo
 
 it('does not keep the compare exclusion when reopening the library', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   try {
     let setOpen!: React.Dispatch<React.SetStateAction<boolean>>;
     function ReopenLibrary() {
@@ -1660,7 +1855,6 @@ it('does not keep the compare exclusion when reopening the library', async () =>
 
 it('localizes the brand intro, series controls, and filmstrip accessibility labels', async () => {
   const previous = location.href;
-  history.replaceState({}, '', '/?brandStoriesPreview=1');
   try {
     await mount('ja');
     await act(async () => button(translate('ja', 'TOP 100 brands')).click());
@@ -1671,4 +1865,24 @@ it('localizes the brand intro, series controls, and filmstrip accessibility labe
     expect(button('作品「First」を選択', brand)).toBeDefined();
     expect(button('詳細をすべて見る', brand)).toBeDefined();
   } finally { history.replaceState({}, '', previous); }
+});
+
+it('recommends matching Skills on ordinary library zero-result search and invokes onOpenSkill when clicked', async () => {
+  const onOpenSkill = vi.fn();
+  await act(async () => root.render(
+    <I18nProvider initialLocale="en">
+      <TemplateLibraryDialog open busy={false} error="" onClose={() => {}} onOpen={() => {}} onOpenSkill={onOpenSkill} />
+    </I18nProvider>,
+  ));
+  await search('confetti');
+  await confirmSearch();
+  const fallbackBlock = host.querySelector('[data-zero-result-skills]')!;
+  expect(fallbackBlock).not.toBeNull();
+  const skillButtons = [...fallbackBlock.querySelectorAll<HTMLButtonElement>('button')];
+  expect(skillButtons.length).toBeGreaterThan(0);
+  expect(skillButtons.length).toBeLessThanOrEqual(3);
+  const protonButton = skillButtons.find(btn => btn.textContent?.includes('Particle effects'));
+  expect(protonButton).toBeDefined();
+  await act(async () => protonButton!.click());
+  expect(onOpenSkill).toHaveBeenCalledWith('proton', protonButton);
 });

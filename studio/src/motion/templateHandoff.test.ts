@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
+import { cloudMcpConflictPolicy } from '../../../shared/cloud-mcp-connection-policy';
+import { translate } from '../i18n/messages';
 import type { GalleryTemplate } from '../../../shared/catalog';
+import { setCachedCloudDisklessMode } from '../utils/cloudRuntime';
 import { motionApi } from './useWorkspace';
-import { findPreparedTemplate, prepareTemplateProject, preparedTemplateProjects, pendingTemplateProjects, rememberTemplateRequest, forgetTemplateRequest, templateHandoffPrompt, templateHandoffEnabled } from './templateHandoff';
+import { TemplatePreparationBlockedError, findPreparedTemplate, prepareTemplateProject, preparedTemplateProjects, pendingTemplateProjects, rememberTemplateRequest, forgetTemplateRequest, templateHandoffPrompt, templateHandoffEnabled } from './templateHandoff';
 
 vi.mock('./useWorkspace', () => ({ motionApi: vi.fn() }));
 const api = vi.mocked(motionApi);
 const template = { id: 'product-promo', title: 'Product Promo', hasHtmlProject: true, tags: [], kind: 'prism' } as unknown as GalleryTemplate;
 const catalog = (id = 'operation-one', source = template.id) => ({ projects: [{ id: 'original-A', title: 'Original' }, { id: 'new-P', title: 'Product Promo' }], sessions: [{ id, templateId: source, activeArtifactId: 'artifact-one', artifacts: [{ id: 'artifact-one', projectId: 'new-P' }] }] });
-afterEach(() => { api.mockReset(); sessionStorage.clear(); });
+afterEach(() => { setCachedCloudDisklessMode(null); api.mockReset(); sessionStorage.clear(); });
 
 it('refuses to create a project from reference-only guidance', async () => {
   await expect(prepareTemplateProject({ ...template, hasHtmlProject: false }, 'original-A', 'operation-one')).rejects.toThrow('只有参考说明');
@@ -29,8 +32,29 @@ it('keeps the explicit session identity and save guard when creating an independ
   const result = await prepareTemplateProject(template, 'original-A', 'operation-one');
   expect(JSON.parse(api.mock.calls[1][1]!.body as string)).toMatchObject({ id: 'operation-one', templateId: 'product-promo' });
   expect(api.mock.calls[3][0]).toBe('/sessions/operation-one/artifacts');
-  expect(JSON.parse(api.mock.calls[3][1]!.body as string)).toEqual({ templateId: 'product-promo', expectedRevision: 'revision-A', expectedProjectId: 'original-A' });
+  expect(JSON.parse(api.mock.calls[3][1]!.body as string)).toEqual({ templateId: 'product-promo', projectType: 'template', requestId: 'operation-one', expectedRevision: 'revision-A', expectedProjectId: 'original-A' });
   expect(result.projectId).not.toBe(result.originalProjectId);
+});
+it('clones the exact cloud template without loading the current project', async () => {
+  setCachedCloudDisklessMode(true);
+  const editable = { ...template, id: 'motion-cms-id' };
+  api.mockResolvedValueOnce({ projects: [], sessions: [] })
+    .mockResolvedValueOnce({ sessionId: 'operation-one' })
+    .mockResolvedValueOnce({ projectId: 'new-P', projectTitle: 'CMS template' });
+  const result = await prepareTemplateProject(editable, 'original-A', 'operation-one');
+  expect(api.mock.calls.map(([url]) => url)).toEqual(['/projects', '/sessions', '/sessions/operation-one/artifacts']);
+  expect(JSON.parse(api.mock.calls[2][1]!.body as string)).toEqual({
+    templateId: editable.id, projectType: 'template', requestId: 'operation-one',
+  });
+  expect(result).toMatchObject({ templateId: editable.id, projectId: 'new-P' });
+});
+it('reports a refused clone as a known failure so the dialog can show the catalog error', async () => {
+  api.mockResolvedValueOnce({ projects: [], sessions: [] })
+    .mockResolvedValueOnce({ sessionId: 'operation-one' })
+    .mockResolvedValueOnce({ projectId: '', revision: '' })
+    .mockRejectedValueOnce(Object.assign(new Error('Source files unavailable'), { code: 'TEMPLATE_MEDIA_UNAVAILABLE' }));
+  await expect(prepareTemplateProject(template, undefined, 'operation-one')).rejects.toBeInstanceOf(TemplatePreparationBlockedError);
+  expect(preparedTemplateProjects()).toEqual([]);
 });
 it('does not guess a result from another operation or another selected source', async () => {
   api.mockResolvedValueOnce(catalog('a-newer-operation')).mockResolvedValueOnce(catalog('operation-one', 'nyt-graph'));
@@ -111,6 +135,50 @@ it('resumes an acknowledged empty session without resubmitting a changed display
     .mockResolvedValueOnce({ revision: 'revision-A', projectId: 'original-A' })
     .mockResolvedValueOnce({ projectId: 'new-P', projectTitle: 'Product Promo' });
   await prepareTemplateProject({ ...template, title: '不同语言的标题' }, 'original-A', 'operation-one');
-  expect(api.mock.calls.map(([url]) => url)).toEqual(['/projects', '/project/status', '/sessions/operation-one/artifacts']);
+  expect(api.mock.calls.map(([url]) => url)).toEqual(['/projects', '/project/status?view=summary', '/sessions/operation-one/artifacts']);
   expect(pendingTemplateProjects()).toEqual([]);
+});
+
+it('points cloud streamable-http template handoff instructions to /install.md instead of GitHub or /mcp-setup', () => {
+  const cloudInfo = { previewUrl: 'https://openmotion.example', transport: { type: 'streamable-http' } };
+  const zh = templateHandoffPrompt(template, 'zh-CN', cloudInfo);
+  const en = templateHandoffPrompt(template, 'en', cloudInfo);
+  expect(zh).toContain('https://openmotion.example/install.md');
+  expect(zh).toContain('获得用户明确同意');
+  expect(zh).toContain('确认备份可恢复');
+  expect(zh).not.toContain('github.com/nexu-io/openmotion');
+  expect(zh).not.toContain('/mcp-setup');
+  expect(en).toContain('https://openmotion.example/install.md');
+  expect(en).toContain('explicit user consent');
+  expect(en).toContain('verifying a restorable backup');
+  expect(en).not.toContain('github.com/nexu-io/openmotion');
+  expect(en).not.toContain('/mcp-setup');
+});
+
+it.each([
+  ['zh-CN', '确认备份可恢复', '获得用户明确同意', '不要卸载插件', '不用本地工具执行云端任务'],
+  ['ja', 'バックアップから復元できることを確認', '明示的な同意', 'プラグインをアンインストールしたり', 'クラウドの作業にローカルツールを使用したりしない'],
+  ['ko', '백업에서 복원할 수 있음을 확인', '명시적 동의', '플러그인을 제거하거나', '클라우드 작업에 로컬 도구를 사용하지 마세요'],
+  ['de', 'Wiederherstellbarkeit der Sicherung', 'ausdrückliche Zustimmung', 'Deinstalliere niemals Plugins', 'keine lokalen Tools für Cloud-Aufgaben'],
+  ['fr', 'sauvegarde est restaurable', 'consentement explicite', 'Ne désinstalle jamais les extensions', 'n’utilise pas les outils locaux'],
+  ['es', 'copia permite restaurarla', 'consentimiento explícito', 'Nunca desinstales complementos', 'ni uses herramientas locales'],
+  ['it', 'backup sia ripristinabile', 'consenso esplicito', 'Non disinstallare mai i plugin', 'né usare strumenti locali'],
+  ['ru', 'возможности восстановления из резервной копии', 'явного согласия', 'Никогда не удаляйте плагины', 'не используйте локальные инструменты'],
+  ['tr', 'yedeğin geri yüklenebilir olduğunu doğruladıktan', 'açık onayını', 'Eklentileri asla kaldırmayın', 'bulut görevleri için yerel araçları kullanmayın'],
+  ['pt-BR', 'backup permite restaurá-la', 'consentimento explícito', 'Nunca desinstale plugins', 'nem use ferramentas locais'],
+] as const)('keeps cloud setup non-destructive and localized in the %s template handoff', (locale, ...safetyRequirements) => {
+  const cloudInfo = { previewUrl: 'https://openmotion.example', transport: { type: 'streamable-http' } };
+  const policy = translate(locale, cloudMcpConflictPolicy);
+  expect(policy).not.toBe(cloudMcpConflictPolicy);
+  for (const requirement of safetyRequirements) expect(policy).toContain(requirement);
+  for (const item of [template, { ...template, hasHtmlProject: false }]) {
+    const prompt = templateHandoffPrompt(item, locale, cloudInfo);
+    expect(prompt).toContain('https://openmotion.example/install.md');
+    expect(prompt).toContain(policy);
+    expect(prompt).not.toContain(cloudMcpConflictPolicy);
+    expect(prompt).toContain(item.id);
+    const localPrompt = templateHandoffPrompt(item, locale, { transport: { type: 'stdio' } });
+    expect(localPrompt).not.toContain(policy);
+    expect(localPrompt).not.toContain(cloudMcpConflictPolicy);
+  }
 });

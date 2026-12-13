@@ -26,7 +26,7 @@ export type GalleryTemplate = {
 };
 export type SocialPlatform = 'X' | 'Instagram' | 'YouTube' | 'TikTok';
 export type TemplateSocial = { platform: SocialPlatform; views: number; sourceUrl: string; syncedAt: string; metadataUrl: string };
-export type TemplatePage = { items: GalleryTemplate[]; total: number; entryTotal: number; catalogTotal: number; galleryTotal?: number; catalogVersion?: string; warning?: string; offset: number; next: number | null };
+export type TemplatePage = { items: GalleryTemplate[]; total: number; entryTotal: number; catalogTotal: number; galleryTotal?: number; catalogVersion?: string; catalogReady?: boolean; warning?: string; offset: number; next: number | null };
 export const featuredTemplateIds = [
   'hf-moment-M945', 'hf-moment-M953', 'hf-reference-aroll-careerwithriya',
   'hf-moment-M1023', 'hf-moment-M1000', 'hf-moment-M990',
@@ -138,6 +138,15 @@ export function matchesTemplateCategory(item: GalleryTemplate, category: string)
     : category === 'ads' ? item.kind === 'reference' || item.tags.some(tag => /ad|product|social|showcase|marketing|品牌|宣传|发布/i.test(tag))
     : true;
 }
+function featuredRank(item: GalleryTemplate): number {
+  const index = item.kind === 'prism' ? -1 : featuredTemplateIds.indexOf(item.id);
+  return index < 0 ? featuredTemplateIds.length : index;
+}
+
+export function compareFeaturedTemplates(a: GalleryTemplate, b: GalleryTemplate): number {
+  return featuredRank(a) - featuredRank(b);
+}
+
 export function templatePage(items: GalleryTemplate[], options: { category?: string; query?: string; offset?: number; limit?: number; grouped?: boolean } = {}): TemplatePage {
   const { category = 'featured', query = '', offset = 0, limit = 12, grouped = false } = options;
   if (!['all', 'builtin', ...templateCategories.map(option => option.id)].includes(category) || query.length > 200 || !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 60) throw new Error('模板分页参数无效');
@@ -146,8 +155,7 @@ export function templatePage(items: GalleryTemplate[], options: { category?: str
     return matchesTemplateCategory(item, category) && terms.every(term => `${item.id} ${item.title} ${item.description} ${item.subtitle} ${item.authorName || ''} ${item.tags.join(' ')} ${collectionNames[item.collection]} ${templateCategoryLabel(item)} ${socialPlatform(item.sourceUrl) || ''}`.toLowerCase().includes(term));
   });
   if (category === 'featured' || category === 'all') {
-    const rank = (item: GalleryTemplate) => { const index = item.kind === 'prism' ? -1 : featuredTemplateIds.indexOf(item.id); return index < 0 ? featuredTemplateIds.length : index; };
-    matches.sort((a, b) => rank(a) - rank(b));
+    matches.sort(compareFeaturedTemplates);
   }
   const visible = grouped ? groupTemplates(matches) : matches;
   return { items: visible.slice(offset, offset + limit), total: visible.length, entryTotal: matches.length, catalogTotal: items.length,
